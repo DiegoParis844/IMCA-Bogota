@@ -1,0 +1,7 @@
+# .gitignore
+.Rhistory
+.RData
+.Ruserdata
+__pycache__/
+*.rds
+*.csv

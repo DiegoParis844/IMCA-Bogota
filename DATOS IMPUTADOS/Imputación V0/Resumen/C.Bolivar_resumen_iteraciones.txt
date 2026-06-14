@@ -1,0 +1,15 @@
+================================================================================
+RESUMEN DE ITERACIONES
+================================================================================
+Estación: C.Bolivar
+Total de iteraciones realizadas: 2
+NaNs iniciales: 402
+NaNs finales: 0
+Reducción total: 402 NaNs
+Porcentaje de reducción: 100.00%
+
+Historial de NaNs por iteración:
+  Iteración 0: 402 NaNs
+  Iteración 1: 3 NaNs
+  Iteración 2: 0 NaNs
+================================================================================

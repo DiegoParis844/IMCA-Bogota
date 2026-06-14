@@ -1,0 +1,15 @@
+================================================================================
+RESUMEN DE ITERACIONES
+================================================================================
+Estación: Ferias
+Total de iteraciones realizadas: 2
+NaNs iniciales: 6236
+NaNs finales: 0
+Reducción total: 6236 NaNs
+Porcentaje de reducción: 100.00%
+
+Historial de NaNs por iteración:
+  Iteración 0: 6236 NaNs
+  Iteración 1: 135 NaNs
+  Iteración 2: 0 NaNs
+================================================================================

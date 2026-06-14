@@ -1,0 +1,20 @@
+================================================================================
+RESUMEN DE ITERACIONES
+================================================================================
+Estación: Colina
+Total de iteraciones realizadas: 7
+NaNs iniciales: 8143
+NaNs finales: 22
+Reducción total: 8121 NaNs
+Porcentaje de reducción: 99.73%
+
+Historial de NaNs por iteración:
+  Iteración 0: 8143 NaNs
+  Iteración 1: 700 NaNs
+  Iteración 2: 183 NaNs
+  Iteración 3: 96 NaNs
+  Iteración 4: 51 NaNs
+  Iteración 5: 36 NaNs
+  Iteración 6: 22 NaNs
+  Iteración 7: 22 NaNs
+================================================================================

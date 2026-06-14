@@ -1,0 +1,18 @@
+================================================================================
+RESUMEN DE ITERACIONES
+================================================================================
+Estación: Usaquen
+Total de iteraciones realizadas: 5
+NaNs iniciales: 1330
+NaNs finales: 28
+Reducción total: 1302 NaNs
+Porcentaje de reducción: 97.89%
+
+Historial de NaNs por iteración:
+  Iteración 0: 1330 NaNs
+  Iteración 1: 150 NaNs
+  Iteración 2: 80 NaNs
+  Iteración 3: 50 NaNs
+  Iteración 4: 28 NaNs
+  Iteración 5: 28 NaNs
+================================================================================

@@ -1,0 +1,620 @@
+---
+title: "Preprocesamiento y Limpieza de Datos RMCAB"
+subtitle: "Diseño multivariado de un índice de calidad del aire para la ciudad de Bogotá"
+date: "2026"
+output: 
+  html_document:
+    toc: true
+    toc_depth: 3
+    theme: flatly
+---
+
+## 0. Configuración Inicial - Librerías Requeridas
+
+En esta sección se preparan las herramientas estadísticas, el entorno de trabajo y la carga automática de paquetes.
+
+```{r setup, message=FALSE, warning=FALSE}
+# Establecer el directorio de trabajo (Knitr lo usará por defecto)
+wd <- "Documents/Datos RMCAB/"
+knitr::opts_knit$set(root.dir = wd)
+
+# 1. Listado de librerías requeridas
+lib_req <- c("ggplot2", "GGally", "reshape2", "readxl", "lubridate", "dplyr", "visdat",
+             "missMDA", "mice", "corrplot", "editrules", "cluster", "factoextra", "FactoMineR", "writexl")
+
+# 2. Identificar cuáles de esas librerías NO están instaladas en el computador
+librerias_faltantes <- lib_req[!(lib_req %in% installed.packages()[,"Package"])]
+
+# 3. Instalar las faltantes de forma automática y silenciosa (sin preguntar "y/n")
+if(length(librerias_faltantes) > 0) {
+  install.packages(librerias_faltantes, repos = "[https://cloud.r-project.org](https://cloud.r-project.org)", quiet = TRUE)
+}
+
+# 4. Cargar todas las librerías al entorno
+invisible(lapply(lib_req, library, character.only = TRUE))
+
+# Anotaciones de las librerías:
+# readxl: Lee datos directamente desde excel.
+# plotrix: Gráficas para datos multivariantes.
+# dplyr -> trabajar con hojas de cálculo
+# visdat y missMDA -> Manejo de datos faltantes
+# editrules -> evaluar inconsistencias
+
+# DMwR2 -> libro k Data Mining with R, learning with case studies 2Ed by Luis Torgo
+# Se eliminó del repositorio por no corregir errores.
+# Instalación manual:
+
+# Install remotes if you haven't already
+#install.packages("remotes")
+# Install the newer version
+#remotes::install_github("ltorgo/DMwR2")
+#library(DMwR2)
+```
+
+### 0.1 Funciones y Objetos Variables
+
+```{r funciones-objetos}
+# Funciones estadísticas personalizadas
+coef.var <- function(x) { sd(x, na.rm=TRUE) / mean(x, na.rm=TRUE) }
+
+# Varianza poblacional asumiendo objeto global n
+varianza <- function(x) { 
+  n_local <- length(na.omit(x))
+  var(x, na.rm=TRUE) * (n_local - 1) / n_local 
+}
+
+# Objetos variables de control
+Estacion.h <- 1
+Est.Descrip <- 1
+```
+
+***
+
+## 1. Data Cleaning
+
+### 1.1 Lectura de Datos
+
+```{r lectura-datos, warning=FALSE}
+# Nombres de las estaciones de la RMCAB
+Nombres <- c("Bolivia", "Carvajal-Sevill", "C.Alto.Rend", "Colina", "Fontibon", "Guaymaral",
+             "Kennedy", "Ferias", "Min.Amb", "Mov.Fontib", "Pte.Aranda", "S.Cristobal",
+             "Suba", "Tunal", "Usaquen", "Jazmin", "Usme", "C.Bolivar", "Mov.Spetima")
+
+Estaciones <- length(Nombres)
+
+# Lista para almacenar los datos
+RMCAB.23 <- vector("list", length = Estaciones)
+names(RMCAB.23) <- Nombres
+
+# Cargue de datos por estación de monitoreo
+for (i in 1:Estaciones) {
+  temp_data <- read_excel("2023-2024 Estaciones.xlsx", sheet = i, col_names = TRUE,
+                          skip = 3, n_max = 12407, na = "----", col_types = "text")
+  
+  # Formateo de fecha
+  temp_data <- transform(temp_data, DateTime = lubridate::parse_date_time(DateTime, "dmy HM"))
+  
+  # Convertir columnas analíticas a formato numérico (omitiendo la columna DateTime)
+  for (j in 2:ncol(temp_data)) {
+    temp_data[, j] <- as.numeric(temp_data[, j])
+  }
+  RMCAB.23[[i]] <- temp_data
+}
+```
+
+### 1.2 Revisión Preliminar y Datos Faltantes
+
+```{r revision-faltantes, eval=FALSE}
+# 1.2.1 Estadísticas Descriptivas
+lapply(RMCAB.23, summary)
+
+# 1.2.2 Guardado de diagramas de Datos Faltantes
+for (i in seq_along(RMCAB.23)) {
+  png(paste0("NA.", Nombres[i], ".png"), width=1200, height=1000, res=120)
+  print(vis_miss(RMCAB.23[[i]]))
+  dev.off()
+}
+```
+
+```{r}
+knitr::knit_exit()
+```
+
+Se procede a eliminar aquellas variables con datos faltantes mayores al 20%, y se descartan las estaciones que no cumplen con los requisitos mínimos:
+
+```{r limpieza-variables}
+RMCAB.23.v1 <- RMCAB.23
+
+# Limpieza manual de variables por estación
+RMCAB.23.v1[["C.Alto.Rend"]] <- RMCAB.23.v1[["C.Alto.Rend"]][, -c(6, 11, 12)]
+RMCAB.23.v1[["Ferias"]] <- RMCAB.23.v1[["Ferias"]][, -c(9, 10)]       # Vel.V (24%) y Dir.V (23%)
+RMCAB.23.v1[["Fontibon"]] <- RMCAB.23.v1[["Fontibon"]][, -c(4, 10)]   # Ozono (30%)
+RMCAB.23.v1[["Guaymaral"]] <- RMCAB.23.v1[["Guaymaral"]][, -9]        # SO2 (83%)
+RMCAB.23.v1[["Kennedy"]] <- RMCAB.23.v1[["Kennedy"]][, -c(6, 11:14)]  # Vel.V (89%) y Dir.V (89%)
+RMCAB.23.v1[["Min.Amb"]] <- RMCAB.23.v1[["Min.Amb"]][, -4]            # Ozono (68%)
+RMCAB.23.v1[["Mov.Fontib"]] <- RMCAB.23.v1[["Mov.Fontib"]][, -10]     # Temp (98%)
+RMCAB.23.v1[["Pte.Aranda"]] <- RMCAB.23.v1[["Pte.Aranda"]][, -c(4, 11, 12)]
+RMCAB.23.v1[["S.Cristobal"]] <- RMCAB.23.v1[["S.Cristobal"]][, -c(4, 9, 10)] # Ozono (43%)
+RMCAB.23.v1[["Tunal"]] <- RMCAB.23.v1[["Tunal"]][, -c(9:11)]          # SO2 (30%), BC, BBP
+RMCAB.23.v1[["C.Bolivar"]] <- RMCAB.23.v1[["C.Bolivar"]][, -15]       # Presión (29%)
+
+# NOTA: C.Bolivar -> No hay consistencia en la variable 'Rad.S' a partir de enero 2024 (Ver boxplot)
+
+# Eliminación de estaciones completas
+RMCAB.23.v1[["Mov.Spetima"]] <- NULL      # PM2.5 (42%) y PM10 (43%), no cuenta con Ozono
+RMCAB.23.v1[["Carvajal-Sevill"]] <- NULL 
+RMCAB.23.v1[["Bolivia"]] <- NULL          # No cuenta con Ozono
+
+# Exportar base definitiva a Excel
+Nombres.v1 <- names(RMCAB.23.v1)
+write_xlsx(RMCAB.23.v1, "RMCAB.23.v1.xlsx")
+```
+
+### 1.3 Datos de Estaciones por Horas
+
+Se consolida la lógica de separación por hora (las 24 horas del día) aplicando una función generalizada y una lista global `Estaciones.h`.
+
+```{r extraccion-horas}
+# Función general para agrupar datos según la hora de corte
+extraer_por_hora <- function(df) {
+  df.h <- vector("list", length = 24)
+  for (i in 1:24) {
+    df.h[[i]] <- df[seq(i, nrow(df), by = 24), ]
+  }
+  return(df.h)
+}
+
+# Aplicar la función a todas las estaciones depuradas
+# Acceso: Estaciones.h[["Usaquen"]][[1]] -> Estación Usaquén, Hora 1
+Estaciones.h <- lapply(RMCAB.23.v1, extraer_por_hora)
+```
+
+### 1.4 Visualización por Estaciones (Variables por Hora)
+
+```{r graficos-horas, eval=FALSE, message=FALSE, warning=FALSE}
+Horas <- 1:24
+
+# Función generalizada de gráficos
+Grafico.h <- function(df_hora, var_vector, nombre_var, nombre_est, h_indice) {
+  ggplot(df_hora, aes(DateTime, var_vector)) +
+    geom_line() +
+    labs(x = "SEMANA", y = nombre_var) +
+    scale_x_datetime(date_breaks = "1 week", date_labels = "%W") +
+    geom_smooth(method = "loess", se = FALSE) +
+    theme(plot.title = element_text(size = rel(1.2), vjust = 2, face = "bold"),
+          axis.title = element_text(size = 9, color = "black", face = "bold"),
+          axis.text = element_text(size = 8)) +
+    ggtitle(paste(nombre_est, ":", nombre_var, "Hora", Horas[h_indice]))
+}
+
+# Bucle maestro para guardar todas las estaciones dinámicamente
+ruta_graficos <- "Documents/Datos RMCAB/ESTACIONES"
+dir.create(ruta_boxplot, showWarnings = FALSE)
+
+for (est_nom in Nombres.v1) {
+  
+  # Crear subcarpeta por estación si no existe (opcional pero recomendado)
+  dir.create(paste0(ruta_graficos, est_nom), showWarnings = FALSE)
+  
+  datos_estacion <- Estaciones.h[[est_nom]]
+  
+  for (h in 1:24) {
+    df_actual <- datos_estacion[[h]]
+    
+    # Recorrer cada columna de la estación omitiendo 'DateTime' (col 1)
+    for (j in 2:ncol(df_actual)) {
+      nombre_variable <- names(df_actual)[j]
+      
+      grafica <- Grafico.h(df_actual, df_actual[, j], nombre_variable, est_nom, h)
+      
+      # Construcción de la ruta dinámica y guardado
+      archivo_salida <- paste0(ruta_graficos, est_nom, "_", nombre_variable, "_Hora", Horas[h], ".jpeg")
+      ggsave(archivo_salida, plot = grafica, height = 4, width = 12, dpi = 300)
+    }
+  }
+}
+```
+
+### 1.5 Visualización de Variables Agrupadas por Horas
+
+El siguiente ejemplo demuestra cómo estructurar los datos del material particulado (PM2.5) en la estación Usaquén agrupando sus 24 horas y convirtiendo el formato para la visualización en serie temporal.
+
+```{r agrupadas-horas, eval=FALSE}
+# Ejemplo dinámico para Usaquén PM2.5 (columna 2 en df)
+# Extracción de las columnas 2 de las 24 horas y compresión en Data Frame
+Usaquen.PM2.5 <- do.call(cbind, lapply(1:24, function(i) Estaciones.h[["Usaquen"]][[i]][, 2]))
+Usaquen.PM2.5 <- as.data.frame(Usaquen.PM2.5)
+
+# Nombres de variables por hora
+names(Usaquen.PM2.5) <- paste0("PM2.5_H", 1:24)
+
+# Agregar variable de tiempo usando la hora 24 como base
+Usaquen.PM2.5$DateTime <- Estaciones.h[["Usaquen"]][[24]]$DateTime
+
+# Transformar de formato ancho a formato largo usando reshape2
+Usaquen.PM2.5.l <- melt(Usaquen.PM2.5, id.vars="DateTime")
+
+# Gráfico de agrupado
+grafico_agrupado <- ggplot(Usaquen.PM2.5.l, aes(x = DateTime, y = value, col = variable)) + 
+                      geom_line()
+
+# Guardar la gráfica agrupada
+ggsave(paste0(ruta_graficos, "Usaquen.PM2.5.l.jpeg"), plot = grafico_agrupado, height=6, width=14, dpi=300)
+```
+
+### 1.5.1 Función de visualización optimizada
+
+```{r visualizacion-agrupada, warning=FALSE, message=FALSE}
+# Definición de ruta para guardar gráficos y estadísticas
+ruta_graficos <- "Documents/Datos RMCAB/GRAFICOS/"
+dir.create(ruta_graficos, showWarnings = FALSE)
+
+Visual.Est <- function(Estacion_nombre, Variable_indice) {
+  # Extraer datos de la estación y nombre de la variable
+  Estacion_data <- Estaciones.h[[Estacion_nombre]]
+  Variables <- names(Estacion_data[[1]])[-1] # Omitir DateTime
+  var_nombre <- Variables[Variable_indice]
+  
+  # Compilar las 24 horas para la variable específica
+  df_var <- do.call(cbind, lapply(1:24, function(j) Estacion_data[[j]][, var_nombre]))
+  df_var <- as.data.frame(df_var)
+  names(df_var) <- paste0("H", 1:24)
+  
+  # Añadir DateTime
+  df_var$Date <- as_date(Estacion_data[[1]]$DateTime)
+  df_var <- df_var %>% select(Date, everything())
+  
+  # Formato largo para graficar series de tiempo
+  Var.long <- melt(df_var, id.vars="Date")
+  
+  # ---------------------------------------------------------
+  # 1. Guardar Gráfico de Líneas (Original)
+  # ---------------------------------------------------------
+  g_line <- ggplot(Var.long, aes(x=Date, y=value, col=variable)) + 
+    geom_line() + 
+    ggtitle(paste(Estacion_nombre, "-", var_nombre)) + 
+    scale_x_date(date_breaks="1 month", date_labels="%b %y", date_minor_breaks="1 week") +
+    theme_minimal()
+  ggsave(paste0(ruta_graficos, Estacion_nombre, "_", var_nombre, ".jpeg"), 
+         plot=g_line, height=8, width=14, dpi=300)
+  
+  # ---------------------------------------------------------
+  # 2. Guardar Gráfico Suavizado (Smooth)
+  # ---------------------------------------------------------
+  g_smooth <- ggplot(Var.long, aes(x=Date, y=value, col=variable)) + 
+    geom_smooth(method = "loess", se=FALSE) + 
+    ggtitle(paste(Estacion_nombre, "-", var_nombre, "Smooth")) + 
+    scale_x_date(date_breaks="1 month", date_labels="%b %y", date_minor_breaks="1 week") +
+    theme_minimal()
+  ggsave(paste0(ruta_graficos, Estacion_nombre, "_", var_nombre, "_Smooth.jpeg"), 
+         plot=g_smooth, height=8, width=14, dpi=300)
+
+  # ---------------------------------------------------------
+  # CÁLCULO DE ESTADÍSTICAS DESCRIPTIVAS
+  # ---------------------------------------------------------
+  Descrip <- rbind(
+    PROM    = apply(df_var[,-1], 2, mean, na.rm=TRUE),
+    MEDIANA = apply(df_var[,-1], 2, median, na.rm=TRUE),
+    MAX     = apply(df_var[,-1], 2, max, na.rm=TRUE),
+    MIN     = apply(df_var[,-1], 2, min, na.rm=TRUE),
+    SD      = apply(df_var[,-1], 2, sd, na.rm=TRUE),
+    CV      = apply(df_var[,-1], 2, coef.var),
+    VAR     = apply(df_var[,-1], 2, varianza),
+    NA_prop = apply(is.na(df_var[,-1]), 2, mean)
+  )
+  
+  # Redondear para mejor visualización
+  Descrip_redondeado <- round(Descrip, 3)
+  
+  # ---------------------------------------------------------
+  # 3. GRÁFICO DE BARRAS DE ESTADÍSTICAS POR HORA
+  # ---------------------------------------------------------
+  # Extraer las métricas solicitadas y transponer
+  stats_interes <- as.data.frame(t(Descrip_redondeado[c("PROM", "MEDIANA", "MAX", "SD"), ]))
+  stats_interes$Hora <- factor(1:24) # Añadir columna de hora como factor
+  
+  # Pasar a formato largo para ggplot
+  stats_long <- melt(stats_interes, id.vars="Hora", variable.name="Estadistico", value.name="Valor")
+  
+  # Crear gráfico de barras agrupadas (dodge)
+  g_barras <- ggplot(stats_long, aes(x=Hora, y=Valor, fill=Estadistico)) +
+    geom_bar(stat="identity", position="dodge", color="black", linewidth=0.2) +
+    scale_fill_manual(values = c("PROM"="#4271AE", "MEDIANA"="#7A9C2C", "MAX"="#D94C36", "SD"="#F2B705")) +
+    labs(title=paste("Estadísticas Horarias:", Estacion_nombre, "-", var_nombre), 
+         x="Hora del Día", y="Concentración") +
+    theme_minimal() +
+    theme(legend.position="bottom", legend.title=element_blank(), 
+          plot.title=element_text(face="bold"))
+  
+  # Guardar el gráfico de barras
+  ggsave(paste0(ruta_graficos, Estacion_nombre, "_", var_nombre, "_Barras.jpeg"), 
+         plot=g_barras, height=6, width=12, dpi=300)
+  
+  # En lugar de guardar un CSV aquí, devolvemos la tabla como Data Frame
+  # Añadimos los nombres de las métricas como una columna para que Excel lo muestre bien
+  Descrip_df <- as.data.frame(Descrip_redondeado)
+  Descrip_df <- cbind(Metrica = rownames(Descrip_df), Descrip_df)
+  
+  return(Descrip_df)
+}
+```
+
+### 1.5.2 Visualización y Generación de Reportes Excel por Estación
+
+```{r Ejecución de la función, echo=FALSE, warning=FALSE}
+
+# Bucle principal que recorre todas las estaciones
+for (est in Nombres.v1) {
+  
+  # Extraemos cuántas variables tiene esta estación y sus nombres
+  Variables <- names(Estaciones.h[[est]][[1]])[-1]
+  num_vars <- length(Variables)
+  
+  # Creamos una lista vacía que servirá como el archivo de Excel
+  Libro_Excel_Estacion <- list() 
+  
+  # Bucle interno: recorre las variables de la estación actual
+  for (v in 1:num_vars) {
+    var_nombre <- Variables[v]
+    
+    # Ejecutamos la función (genera gráficas y nos devuelve la tabla estadística)
+    tabla_estadisticas <- Visual.Est(est, v)
+    
+    # Guardamos la tabla en la lista, usando el nombre de la variable como nombre de la hoja
+    Libro_Excel_Estacion[[var_nombre]] <- tabla_estadisticas
+  }
+  
+  # Guardamos la lista completa como un archivo Excel (.xlsx) para esta estación
+  ruta_excel <- paste0(ruta_graficos, est, "_Resumen_Estadistico.xlsx")
+  write_xlsx(Libro_Excel_Estacion, path = ruta_excel)
+}
+```
+
+### 1.5.3 Boxplot por meses
+
+```{r boxplot-meses, eval=FALSE, warning=FALSE}
+ruta_boxplot <- "Documents/Datos RMCAB/BOXPLOT/"
+dir.create(ruta_boxplot, showWarnings = FALSE)
+
+# Función generalizada para Boxplot mensual
+for (Est in Nombres.v1) {
+  df_actual <- RMCAB.23.v1[[Est]]
+  Variables <- names(df_actual)[-1]
+  
+  for (Var in Variables) {
+    g_box <- ggplot(data=df_actual, aes(x=format(DateTime,'%y.%m %b'), y=.data[[Var]])) +
+      stat_boxplot(geom="errorbar", width=0.2) + 
+      geom_boxplot(fill="#4271AE", colour="#1F3552", alpha=0.9, outlier.colour="red") + 
+      labs(y = Var, title = paste(Est, "-", Var)) + 
+      theme_classic() +
+      theme(axis.title.x=element_blank(), 
+            axis.title.y=element_text(size=16), 
+            axis.text.x=element_text(angle=45, hjust=1),
+            plot.title=element_text(size=20, face="bold"))
+    
+    ggsave(paste0(ruta_boxplot, Est, "_", Var, "_Mensual.jpeg"), 
+           plot=g_box, height=8, width=12, dpi=300)
+  }
+}
+```
+
+***
+
+## 1.6. Datos Atípicos e Influyentes
+
+```{r atipicos-correlacion, fig.width=15, fig.height=10, warning=FALSE}
+# 1.6.1 Correlación de Variables por Estación (Sin NAs)
+RMCAB.clean <- lapply(RMCAB.23.v1, na.omit)
+
+# Crear subcarpeta específica para los correlogramas
+ruta_correl <- paste0(wd, "CORRELACION/")
+dir.create(ruta_correl, showWarnings = FALSE, recursive = TRUE)
+
+# Función para visualizar correlaciones
+Correl.Est <- function(Estacion_nombre) {
+  Est.cor <- cor(RMCAB.clean[[Estacion_nombre]][,-1], method="pearson")
+  
+  # Se imprime directamente sin generar ventanas emergentes
+  corrplot(Est.cor, method="ellipse", addCoef.col="black", type="upper", 
+           title=paste("Correlación -", Estacion_nombre), mar=c(0,0,1,0),
+           tl.cex = 1.5,      # <-- Aumenta el tamaño de la letra de las variables
+           #tl.col = "black",  # <-- Asegura que el color de la letra sea negro
+           number.cex = 1.2)  # <-- Opcional: Acomoda el tamaño de los números adentro
+}
+
+# Bucle automático para generar los correlogramas de todas las estaciones
+for (estacion in names(RMCAB.clean)) {
+  archivo_salida <- paste0(ruta_correl, "Correl_", estacion, ".jpeg")
+  # Abrir el "lienzo" JPEG indicando tamaño y resolución
+  jpeg(filename = archivo_salida, width = 15, height = 15, units = "in", res = 150)
+  # Dibujar el gráfico invocando tu función
+  Correl.Est(estacion)
+  # Cerrar y guardar el archivo (¡Paso crítico!)
+  dev.off()
+}
+
+# 1.6.3 Función de Identificación de Datos Atípicos Univariados
+id.out.uni <- function(x, method=c("Standarized", "Tukey", "Cook")) {
+  method <- match.arg(method)
+  if (method == "Standarized") {
+    return(which(abs(scale(x)) > 3))
+  } else if (method == "Tukey") {
+    return(which(x %in% boxplot.stats(x)$out))
+  } else if (method == "Cook") {
+    model <- lm(x ~ 1)
+    CD <- cooks.distance(model)
+    return(unname(which(CD > 4*mean(CD))))
+  }
+}
+
+# 1.6.4 Datos atípicos Multivariados (Mahalanobis y LOF)
+out.mult <- function(Datos) {
+  n <- nrow(Datos); p <- ncol(Datos)
+  Distance <- mahalanobis(Datos, center=colMeans(Datos), cov=cov(Datos))
+  Limit <- qchisq(0.05, lower.tail=FALSE, df=p)
+  id.dist <- which(Distance > Limit)
+  
+  Score_LOF <- DMwR2::lofactor(Datos, k=5)
+  id.LOF <- order(Score_LOF, decreasing=TRUE)[1:ceiling(0.05*n)] 
+  
+  # Gráficos combinados capturados automáticamente por RMarkdown
+  par(mfrow=c(2,1))
+  plot(Distance, pch=20, ylim=c(0, max(Distance)*1.2), main="Distancia Mahalanobis")
+  text(id.dist, Distance[id.dist], id.dist, col="red", pos=3, cex=0.8)
+  abline(h=Limit, col="red", lwd=2, lty=2)
+  
+  plot(Score_LOF, pch=20, ylim=c(0, max(Score_LOF)*1.2), main="Factor de Outlier Local (LOF)")
+  text(id.LOF, Score_LOF[id.LOF], id.LOF, col="red", pos=3, cex=0.8)
+  
+  # Restaurar los parámetros gráficos a la normalidad
+  par(mfrow=c(1,1))
+  
+  return(list(Out_dist=id.dist, Out_LOF=id.LOF))
+}
+
+# Ejemplo de limpieza de datos atípicos multivariados (C.Bolivar)
+Out.Mult.C.Bolivar <- out.mult(Datos = RMCAB.clean[["C.Bolivar"]][,-1])
+indices_a_eliminar <- unique(c(Out.Mult.C.Bolivar$Out_dist, Out.Mult.C.Bolivar$Out_LOF))
+C.Bolivar.clean <- RMCAB.clean[["C.Bolivar"]][-indices_a_eliminar, ]
+
+# Visualizar el efecto de la limpieza con ggpairs
+ggpairs(C.Bolivar.clean[,-1], 
+        lower=list(continuous="smooth"), 
+        diag=list(continuous="bar"),
+        title="Correlaciones C.Bolivar (Sin Atípicos)")
+
+# Ejemplo de limpieza de datos atípicos multivariados (Centro de Alto Rendimiento)
+# 1. Identificar atípicos
+Out.Mult.CdAR <- out.mult(Datos = RMCAB.clean[["C.Alto.Rend"]][,-1])
+# 2. Unir ambos criterios (Unión de conjuntos: si está en uno o en el otro)
+indices_a_eliminar <- unique(c(Out.Mult.CdAR$Out_dist, Out.Mult.CdAR$Out_LOF))
+# 3. Limpiar la base de datos eliminando la lista combinada
+CdAR.clean <- RMCAB.clean[["C.Alto.Rend"]][-indices_a_eliminar, ]
+# 4. Visualizar el efecto de la limpieza con ggpairs
+ggpairs(CdAR.clean[,-1], 
+        lower=list(continuous="smooth"), 
+        diag=list(continuous="bar"),
+        title="Correlaciones C.Alto.Rend (Sin Atípicos)")
+```
+
+***
+
+## 1.7. Variación Espacial de Contaminantes
+
+```{r variacion-espacial, message=FALSE, warning=FALSE}
+# Crear subcarpeta específica para los gráficos espaciales
+ruta_espacial <- paste0(wd, "ESPACIAL/")
+dir.create(ruta_espacial, showWarnings = FALSE, recursive = TRUE)
+
+# Función maestra para boxplot de variación espacial
+plot_spatial <- function(datos_lista, contaminante) {
+  # Extraer datos dinámicamente si el contaminante existe en la estación
+  df_lista <- lapply(names(datos_lista), function(est) {
+    if(contaminante %in% names(datos_lista[[est]])) {
+      data.frame(Estacion = est, Valor = datos_lista[[est]][[contaminante]])
+    } else { NULL }
+  })
+  
+  # Combinar en un único DataFrame
+  df_combinado <- do.call(rbind, df_lista)
+  
+  # Validar que sí existan datos para generar el gráfico (evita errores)
+  if (is.null(df_combinado) || nrow(df_combinado) == 0) return(NULL)
+  
+  # Generar gráfico con tamaños de letra ajustados
+  g <- ggplot(df_combinado, aes(x = Estacion, y = Valor)) +
+    geom_boxplot(fill="#4271AE", colour="#1F3552", alpha=0.8, outlier.colour="red") +
+    labs(title = paste("Variación Espacial -", contaminante), y = "Concentración", x="Estación") +
+    theme_bw() +
+    theme(
+      plot.title = element_text(size=14, face = "bold"),           # Título principal más grande
+      axis.title = element_text(size=16, face = "bold"),           # Títulos de los ejes (X e Y)
+      axis.text.x = element_text(angle=45, hjust=1, face="bold", size=18), # NOMBRES DE ESTACIONES
+      axis.text.y = element_text(size = 18)                          # Números del eje Y
+    )
+  
+  return(g)
+}
+
+# Vector con todos los contaminantes de la RMCAB
+contaminantes <- c("PM10", "PM2.5", "OZONO", "CO", "NO", "NO2", "NOX", "SO2")
+
+# Bucle automático para generar y exportar todos los gráficos
+for (contam in contaminantes) {
+  grafico <- plot_spatial(RMCAB.23.v1, contam)
+  
+  # Solo guardar si el gráfico se generó correctamente
+  if (!is.null(grafico)) {
+    archivo_salida <- paste0(ruta_espacial, "Var_Espacial_", contam, ".jpeg")
+    ggsave(filename=archivo_salida, plot=grafico, height=8, width=14, dpi=150)
+  }
+}
+```
+
+***
+
+## 2. Análisis de Componentes Principales (PCA)
+
+```{r limpieza-memoria}
+# Limpieza del entorno
+rm(list = ls(pattern = "^Out|^Descrip|^Estacion\\.h")) 
+```
+
+### 2.1. PCA - Versión 1
+
+Se evalúa la base de datos sin `SO2` y excluyendo estaciones sin mediciones de Ozono.
+
+```{r pca-v1, warning=FALSE}
+# Copia de seguridad y limpieza específica
+RMCAB.clean.v1 <- RMCAB.clean
+estaciones_remover_v1 <- c("Fontibon", "Min.Amb", "Mov.Fontib", "S.Cristobal")
+RMCAB.clean.v1 <- RMCAB.clean.v1[!names(RMCAB.clean.v1) %in% estaciones_remover_v1]
+
+# Tratamiento especial para 'C.Bolivar': Inconsistencia Temp a partir de Enero 2024
+RMCAB.clean.v1[["C.Bolivar"]] <- na.omit(RMCAB.23[["C.Bolivar"]][-c(8761:21408), ])
+
+# Consolidar Data Frame usando bind_rows de dplyr (Crea columna .id automáticamente)
+PCA.v1.Dat <- bind_rows(RMCAB.clean.v1, .id = "Estacion") %>%
+  select(Estacion, PM2.5, PM10, OZONO, CO, NO, NO2, Temp, Precip) %>%
+  na.omit()
+
+# Ejecución del PCA
+PCA.v1 <- PCA(PCA.v1.Dat, scale.unit=TRUE, quali.sup=1, ncp=6, graph=FALSE)
+
+# Gráfico de Varianza Explicada
+fviz_eig(PCA.v1, addlabels = TRUE, ylim = c(0, 50), main="Varianza Explicada V1")
+
+# Visualización de Variables (Correlación cos2)
+fviz_pca_var(PCA.v1, col.var="cos2", axes=c(1,2),
+             gradient.cols=c("#00AFBB", "#E7B800", "#FC4E07"), repel=TRUE)
+```
+
+### 2.2. PCA - Versión 2
+
+Inclusión de variables climáticas (`HR` y `Vel.V`) reduciendo a estaciones que posean dichas mediciones completas junto con el Ozono.
+
+```{r pca-v2, warning=FALSE}
+# Filtro de estaciones requeridas para la versión 2
+estaciones_v2 <- c("C.Alto.Rend", "Guaymaral", "Pte.Aranda", "Tunal", "Jazmin")
+RMCAB.clean.v2 <- RMCAB.clean[estaciones_v2]
+
+# Consolidar y seleccionar variables
+PCA.v2.Dat <- bind_rows(RMCAB.clean.v2, .id = "Estacion") %>%
+  select(Estacion, PM2.5, PM10, OZONO, CO, NO, NO2, Vel.V, Temp, Precip, HR) %>%
+  na.omit()
+
+# Ejecución del PCA
+PCA.v2 <- PCA(PCA.v2.Dat, scale.unit=TRUE, quali.sup=1, ncp=6, graph=FALSE)
+
+# Gráficos diagnósticos PCA V2
+fviz_eig(PCA.v2, addlabels = TRUE, ylim = c(0, 50), main="Varianza Explicada V2")
+
+fviz_pca_var(PCA.v2, col.var="cos2", axes=c(1,2),
+             gradient.cols=c("#00AFBB", "#E7B800", "#FC4E07"), repel=TRUE)
+```
+
+## 3. Imputación de Datos Faltantes
+
+Ver archivos Python:
+
+Imputación completa.ipynb, Imputacion_faltantes.ipynb, Imputacion_valores_0_comp.ipynb.

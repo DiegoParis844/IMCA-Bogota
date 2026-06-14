@@ -1,0 +1,16 @@
+================================================================================
+RESUMEN DE ITERACIONES
+================================================================================
+Estación: Guaymaral
+Total de iteraciones realizadas: 3
+NaNs iniciales: 757
+NaNs finales: 28
+Reducción total: 729 NaNs
+Porcentaje de reducción: 96.30%
+
+Historial de NaNs por iteración:
+  Iteración 0: 757 NaNs
+  Iteración 1: 32 NaNs
+  Iteración 2: 28 NaNs
+  Iteración 3: 28 NaNs
+================================================================================

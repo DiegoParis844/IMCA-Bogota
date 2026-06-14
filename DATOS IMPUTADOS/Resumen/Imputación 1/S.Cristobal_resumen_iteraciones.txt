@@ -1,0 +1,15 @@
+================================================================================
+RESUMEN DE ITERACIONES
+================================================================================
+Estación: S.Cristobal
+Total de iteraciones realizadas: 2
+NaNs iniciales: 2268
+NaNs finales: 0
+Reducción total: 2268 NaNs
+Porcentaje de reducción: 100.00%
+
+Historial de NaNs por iteración:
+  Iteración 0: 2268 NaNs
+  Iteración 1: 70 NaNs
+  Iteración 2: 0 NaNs
+================================================================================

@@ -1,0 +1,16 @@
+================================================================================
+RESUMEN DE ITERACIONES
+================================================================================
+Estación: Pte.Aranda
+Total de iteraciones realizadas: 3
+NaNs iniciales: 8523
+NaNs finales: 10
+Reducción total: 8513 NaNs
+Porcentaje de reducción: 99.88%
+
+Historial de NaNs por iteración:
+  Iteración 0: 8523 NaNs
+  Iteración 1: 222 NaNs
+  Iteración 2: 10 NaNs
+  Iteración 3: 10 NaNs
+================================================================================

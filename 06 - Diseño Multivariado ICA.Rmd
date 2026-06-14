@@ -1,0 +1,1906 @@
+---
+title: "IMCA Bogotá"
+subtitle: "Diseño multivariado de un índice de calidad del aire para la ciudad de Bogotá"
+date: "2026"
+output: 
+  pdf_document:
+    toc: true               # Crea una tabla de contenido (Índice)
+    toc_depth: 2            # Incluye títulos hasta el nivel 2 (##)
+    number_sections: true   # Numera automáticamente los títulos (1.1, 1.2, etc.)
+    extra_dependencies: ["multirow", "booktabs"]
+geometry: "letterpaper, margin=1in"
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+
+wd="Documents/Datos RMCAB/"  # directorio de trabajo
+setwd(wd)
+
+library("easypackages")
+
+lib_req <- c("ggplot2","GGally","reshape2","readxl","lubridate","dplyr","visdat","tidyr","knitr","writexl", "purrr", "factoextra", "FactoMineR", "ggrepel", "openxlsx", "leaflet", "webshot2", "mapview")
+easypackages::packages(lib_req)
+
+library(kableExtra)
+```
+
+```{r Cargue de datos post-imputación, include=FALSE}
+
+RMCAB.Imp <- vector("list",length=16)
+Nombres <- c("Pte.Aranda","Fontibon","S.Cristobal","Suba","Jazmin","Tunal","Usme","C.Alto.Rend","Guaymaral","Colina","Kennedy","Ferias","C.Bolivar","Min.Amb","Usaquen","Mov.Fontib")
+Estaciones <- length(Nombres)
+for (i in 1:Estaciones) {
+  RMCAB.Imp[[i]] <- data.frame(read_excel("RMCAB_imp_final.xlsx",sheet=i,col_names=TRUE,
+                                      skip=0,n_max=12407,na="----",col_types="text"))
+  RMCAB.Imp[[i]] <- transform(RMCAB.Imp[[i]],DateTime <- ymd_hms(DateTime))
+  colnames(RMCAB.Imp[[i]])[1] <- "date"
+  
+  for (j in 2:length(RMCAB.Imp[[i]])) {
+    RMCAB.Imp[[i]][,j] <- as.numeric(RMCAB.Imp[[i]][,j])
+  }
+}
+names(RMCAB.Imp) <- Nombres
+```
+
+```{r aplicar formato de fecha POSIXct, echo=FALSE}
+for (i in 1:16) {
+  RMCAB.Imp[[i]]$date <- as.POSIXct(RMCAB.Imp[[i]]$date, format = "%Y-%m-%d %H:%M:%S")
+}
+#str(RMCAB.Imp[[13]])
+#tail(RMCAB.Imp[[5]])
+```
+
+# Diseño Multivariado del ICA
+
+## 1. Imputación de datos faltantes y Evaluación:
+
+Ver archivos Python:
+
+"Imputación completa.ipynb", "Imputacion_faltantes.ipynb", "Imputacion_valores_0_comp.ipynb", "Evaluación Imputación.ipynb".
+
+## 2. Conversión de unidades:
+
+Dado que los límites permisibles de concentración de contaminantes se encuentran definidos en las unidades $\mu g/m^3$, se convierten las unidades *ppb* de $O_3$, $NO$, $NO_2$, $NO_x$ y $SO_2$ y la unidad *ppm* de $CO$ aplicando los factores de conversión definidos a continuación:
+
+| Contaminante | Factor |
+| :---: | :---: |
+| $O_3$ | 2.00 |
+| $NO$ | 1.23 |
+| $NO_2$ | 1.88 |
+| $SO_2$ | 2.62 |
+| $CO$ | 1145 |
+
+```{r Conversión de unidades, include=FALSE}
+RMCAB.imp.v1 <- vector("list", length = 16)
+
+for (i in 1:16) {
+  RMCAB.imp.v1[[i]] <- RMCAB.Imp[[i]] %>%
+    mutate(
+      across(any_of("CO"), ~ .x * 1145),
+      across(any_of("OZONO"), ~ .x * 2.00),
+      across(any_of(c("NO")), ~ .x * 1.23),
+      across(any_of(c("NO2", "NOX")), ~ .x * 1.88),
+      across(any_of("SO2"), ~ .x * 2.62)
+    )
+}
+# mutate modifica las columnas indicadas y mantiene intactas las demás
+```
+
+```{r, include=FALSE}
+# Estación C.Bolivar
+summary(RMCAB.imp.v1[[13]][, c("CO", "OZONO", "NO", "NO2", "NOX", "SO2")])
+names(RMCAB.imp.v1[[13]])
+```
+
+## 3. Varaibles finales:
+
+A nivel de un análisis topológico discriminado por entornos de influencia, es decir, por estaciones de monitoreo, la dirección del viento es una variable que no aporta mayor información en el contexto de un índice de calidad local, puesto que el estudio no se centra en generar un inventario de contaminantes o en el comportmiento y dispersión de los mismos, o el pronóstico de condiciones ambientales; por lo tanto, dicha variable no aporta información relacionada a la medida del estado actual de contaminación en una zona geográfica específica. Es por esta razón, junto con la falta de correlación con el resto de la base de datos que se eliminan las variables dirección del viento, precipitación y presión atmosférica de la base de datos.
+
+```{r Eliminar variables, echo=FALSE}
+names(RMCAB.Imp) <- Nombres
+RMCAB.imp.v1 <- lapply(RMCAB.imp.v1, function(x) {
+  x[, !(names(x) %in% c("Precip", "Dir.V", "Pres", "BBP"))]
+})
+
+names(RMCAB.imp.v1) <- Nombres
+```
+
+## 4. Análisis Factorial Múltiple (AFM)
+
+Para evaluar la estructura multivariada considerando la agrupación natural de los datos por estación de monitoreo, se aplica un AFM. El individuo estadístico es la marca temporal (registros horarios), y los grupos están conformados por los contaminantes medidos en cada estación.
+
+### 4.1. Análisis global:
+
+El primer paso matemático del Análisis Factorial Múltiple (AFM) es, ejecutar un Análisis de Componentes Principales (ACP) independiente sobre cada uno de los grupos (estaciones). Luego, el algoritmo toma los 16 ACPs, los pondera por su varianza máxima, y los fusiona en el análisis global.
+
+```{r AFM-preparacion 1, warning=FALSE, message=FALSE}
+# 1. Seleccionar estaciones y variables de interés para el AFM
+estaciones_afm <- names(RMCAB.imp.v1)
+vars_contam <- c("PM2.5", "PM10", "OZONO", "CO", "NO", "NO2", "SO2")
+vars_meteo <- c("Vel.V", "Temp", "Rad.S", "HR")
+
+# 2. Extraer y estructurar con validación de existencia
+lista_afm <- list()
+for (est in estaciones_afm) {
+  df_temp <- RMCAB.imp.v1[[est]]
+  
+  # Identificar qué variables de la lista SÍ existen en esta estación
+  contam_disponibles <- intersect(vars_contam, names(df_temp))
+  meteo_disponibles <- intersect(vars_meteo, names(df_temp))
+  
+  # Seleccionar DateTime más las que estén presentes
+  df_estacion <- df_temp[, c("date", contam_disponibles, meteo_disponibles)]
+  
+  # Renombrar para identificar el origen de cada variable
+  colnames(df_estacion)[-1] <- paste0(colnames(df_estacion)[-1], "_", est)
+  
+  lista_afm[[est]] <- df_estacion
+}
+
+# 3. Unir (Merge) todas las estaciones horizontalmente coincidiendo por 'DateTime'
+# Se usa Reduce para aplicar inner_join en cadena a toda la lista, asegurando que las estaciones se acoplan en las mismas horas
+datos_afm <- Reduce(function(x, y) inner_join(x, y, by = "date"), lista_afm)
+
+# Omitir NAs generados por el empalme (si los hay)
+base_afm_numerica <- na.omit(datos_afm)
+
+# Se elimina la columna DateTime para no colapsar la función del AFM, no hace falta estimar la varianza de las fechas
+base_afm <- base_afm_numerica[, -1]
+```
+
+```{r AFM-preparacion 2, warning=FALSE, message=FALSE}
+# 4. REORDENAR Y DEFINIR GRUPOS DINÁMICAMENTE
+# Como no todas las estaciones tienen el mismo número de columnas, se deben extraer todas las de cada tipo (contam y meteo) después del merge: en grep() la "|" equivale a (o,OR) para la búsqueda de patrones de texto
+cols_contam <- grep(paste(vars_contam, collapse="|"), colnames(base_afm), value=TRUE)
+cols_meteo  <- grep(paste(vars_meteo, collapse="|"), colnames(base_afm), value=TRUE)
+
+base_afm_ordenada <- base_afm[, c(cols_contam, cols_meteo)]
+
+# Calcular el tamaño de cada grupo dinámicamente con grepl(), que es el buscador lógico, arroja TRUE o FALSE. El símbolo $ al final del paste0() significa que la búsqueda es estrictamente el final del texto
+
+# Contar cuántas columnas hay para cada estación en el bloque de contaminantes
+tamano_contam <- sapply(estaciones_afm, function(est) {
+  sum(grepl(paste0("_", est, "$"), cols_contam))
+})
+
+# Contar cuántas columnas hay para cada estación en el bloque de meteorología
+tamano_meteo <- sapply(estaciones_afm, function(est) {
+  sum(grepl(paste0("_", est, "$"), cols_meteo))
+})
+
+# Unir tamaños y filtrar grupos que pudieron quedar vacíos (tamaño 0)
+tamano_grupos <- c(tamano_contam[tamano_contam > 0], tamano_meteo[tamano_meteo > 0])
+nombres_grupos <- names(tamano_grupos)
+
+# Determinar índices de grupos suplementarios (los de meteorología)
+n_activos <- sum(tamano_contam > 0)
+n_suplementarios <- sum(tamano_meteo > 0)
+indices_sup <- (n_activos + 1):(n_activos + n_suplementarios)
+```
+
+```{r AFM ejecución, warning=FALSE, message=FALSE}
+# 5. Parámetros finales del AFM
+# Definir que todos los bloques son de variables continuas estandarizadas ("s")
+tipo_vars <- rep("s", length(tamano_grupos))
+
+# 6. Ejecución matemática del Análisis Factorial Múltiple
+# Utilizar num.group.sup con los índices calculados dinámicamente
+res.afm <- MFA(base_afm_ordenada, 
+               group = tamano_grupos, 
+               type = tipo_vars, 
+               name.group = nombres_grupos, 
+               num.group.sup = indices_sup, 
+               graph = FALSE) # Se apaga para generar los gráficos con factoextra
+
+# 6.1 Visualización 1: Gráfico de Varianza Explicada (Scree Plot)
+# Muestra cuánta información retiene cada componente principal
+graf_var <- fviz_eig(res.afm, 
+                     addlabels = TRUE, 
+                     ylim = c(0, 50),
+                     main = "Varianza Explicada por Dimensión - AFM de la RMCAB",
+                     barfill = "#4271AE", 
+                     barcolor = "#1F3552")
+print(graf_var)
+
+# 6.2. Visualización 2: Representación de los Grupos (Estaciones de Monitoreo)
+
+# Evalúa la similitud en el comportamiento global entre estaciones
+graf_grupos <- fviz_mfa_var(res.afm, "group", 
+                            repel = TRUE, # Evita que los textos se sobrepongan
+                            title = "Representación de las Estaciones en el AFM")
+print(graf_grupos)
+
+# 6.3. Visualización 3: Círculo de Correlaciones (Contaminantes vs Meteorología)
+# Extrae el mapa de vectores de todas las variables
+graf_vars <- fviz_mfa_var(res.afm, "quanti.var", 
+                          habillage = "group", # Colorea según el grupo al que pertenece
+                          palette = "jco", 
+                          repel = TRUE, 
+                          geom = c("point", "text"), # Usa puntos y texto para no saturar con flechas
+                          alpha.var = 0.6,           # Transparencia para facilitar lectura
+                          title = "Correlación Multivariada: Contaminantes y Meteorología")
+print(graf_vars)
+```
+
+```{r Gráico de grupos, warning=FALSE, message=FALSE}
+# 1. Extraer coordenadas de grupos ACTIVOS (Contaminantes)
+df_activos <- as.data.frame(res.afm$group$coord[, 1:2])
+df_activos$Tipo <- "active"
+
+# 2. Extraer coordenadas de grupos SUPLEMENTARIOS (Meteorología)
+# FactoMineR guarda estos en un sub-objeto distinto llamado coord.sup
+df_sup <- as.data.frame(res.afm$group$coord.sup[, 1:2])
+df_sup$Tipo <- "sup"
+
+# 3. Unir ambas tablas en una sola base de datos para el gráfico
+df_grupos <- rbind(df_activos, df_sup)
+colnames(df_grupos)[1:2] <- c("Dim1", "Dim2") # Estandarizar nombres
+df_grupos$Nombre <- rownames(df_grupos)       # Nombre de las estaciones
+
+# 4. Extraer los porcentajes de varianza para los ejes
+var_dim1 <- round(res.afm$eig[1, 2], 1)
+var_dim2 <- round(res.afm$eig[2, 2], 1)
+
+# 5. Construir el gráfico con control absoluto desde ggplot2
+graf_grupos <- ggplot(df_grupos, aes(x = Dim1, y = Dim2, color = Tipo, shape = Tipo, label = Nombre)) +
+  # Ejes centrales de referencia
+  geom_hline(yintercept = 0, linetype = "dashed", color = "darkgray") +
+  geom_vline(xintercept = 0, linetype = "dashed", color = "darkgray") +
+  # Geometría de los puntos
+  geom_point(size = 4, alpha = 0.8) +
+  # Textos separados automáticamente (aumentamos max.overlaps para que no oculte ninguno)
+  geom_text_repel(fontface = "bold", size = 4, show.legend = FALSE, max.overlaps = 30) +
+  # Mapeo estricto de colores
+  scale_color_manual(name = "Categoría de Análisis", 
+                     values = c("active" = "#1F3552", "sup" = "#D7261E"),
+                     labels = c("Contaminantes (Activos)", "Meteorología (Suplementarios)")) +
+  # Mapeo estricto de formas geométricas
+  scale_shape_manual(name = "Categoría de Análisis", 
+                     values = c("active" = 16, "sup" = 17),
+                     labels = c("Contaminantes (Activos)", "Meteorología (Suplementarios)")) +
+  # Etiquetas de los ejes dinámicas con su varianza
+  labs(title = "Representación de las Estaciones en el AFM",
+       x = paste0("Dimensión 1 (", var_dim1, "%)"),
+       y = paste0("Dimensión 2 (", var_dim2, "%)")) +
+  # Tema visual limpio y formal
+  theme_bw() +
+  theme(legend.position = "bottom",
+        plot.title = element_text(face = "bold", size = 16),
+        legend.title = element_text(face = "bold"),
+        legend.text = element_text(size = 12))
+
+print(graf_grupos)
+```
+
+```{r Círculo de correlaciones detallado, warning=FALSE, message=FALSE}
+# 1. Extraer coordenadas de las variables (Círculo de correlación)
+df_act_vars <- as.data.frame(res.afm$quanti.var$coord[, 1:2])
+df_act_vars$Clase <- "Contaminante"
+
+df_sup_vars <- as.data.frame(res.afm$quanti.var.sup$coord[, 1:2])
+df_sup_vars$Clase <- "Meteorologia"
+
+# 2. Unir todo y organizar metadatos
+df_todas_vars <- rbind(df_act_vars, df_sup_vars)
+colnames(df_todas_vars)[1:2] <- c("Dim1", "Dim2")
+df_todas_vars$Nombre <- rownames(df_todas_vars)
+
+# Extraer el nombre de la estación (todo lo que está después del último guion bajo)
+df_todas_vars$Estacion <- sub(".*_", "", df_todas_vars$Nombre)
+
+# 3. Construir el Círculo de Correlaciones Matemáticamente Exacto
+graf_vars <- ggplot(df_todas_vars, aes(x = Dim1, y = Dim2)) +
+  # 3.1. Dibujar el círculo unitario (radio 1) de fondo
+  annotate("path", 
+           x = cos(seq(0, 2*pi, length.out=100)), 
+           y = sin(seq(0, 2*pi, length.out=100)), 
+           color="darkgray", linetype="dashed") +
+  
+  # 3.2. Líneas de los ejes centrales
+  geom_hline(yintercept = 0, linetype = "dashed", color = "darkgray") +
+  geom_vline(xintercept = 0, linetype = "dashed", color = "darkgray") +
+  
+  # 3.3. LA CLAVE: Forzar que todo vector nazca en el origen (x=0, y=0)
+  geom_segment(aes(x = 0, y = 0, xend = Dim1, yend = Dim2, 
+                   color = Estacion, linetype = Clase),
+               arrow = arrow(length = unit(0.2, "cm"), type = "closed"), 
+               linewidth = 0.6, alpha = 0.8) +
+  
+  # 3.4. Textos en las puntas 
+  # Se usa segment.color="lightgray" para que las líneas que separan el texto no se confundan con los vectores matemáticos
+  geom_text_repel(aes(label = sub("_.*", "", Nombre),
+                  color = Estacion),
+                  size = 3.5, fontface = "bold", 
+                  segment.color = "lightgray", 
+                  max.overlaps = 50, 
+                  show.legend = FALSE) +
+  
+  # 3.5. Diferenciación visual por tipo de variable
+  # Contaminantes (línea continua) y Meteorología (línea punteada)
+  scale_linetype_manual(name = "Tipo de Variable", 
+                        values = c("Contaminante" = "solid", "Meteorologia" = "dotted")) +
+  
+  # 3.6. Forzar proporción 1:1 para que el círculo no se vuelva un óvalo
+  coord_fixed(ratio = 1, xlim = c(-1.1, 1.1), ylim = c(-1.1, 1.1)) +
+  
+  # 3.7. Etiquetas y Tema general
+  labs(title = "Círculo de Correlaciones: Contaminantes y Meteorología",
+       x = paste0("Dimensión 1 (", var_dim1, "%)"),
+       y = paste0("Dimensión 2 (", var_dim2, "%)")) +
+  theme_bw() +
+  theme(legend.position = "bottom",
+        plot.title = element_text(face = "bold", size = 16),
+        legend.title = element_text(face = "bold"),
+        # Hacemos que la leyenda de estaciones sea de 2 columnas para que no se salga de la pantalla
+        legend.box = "vertical") +
+  guides(color = guide_legend(ncol = 6))
+
+print(graf_vars)
+```
+
+```{r Círculo de correlaciones de FactoMineR con otros colores, warning=FALSE, message=FALSE}
+# 1. Crear una paleta base con alta diferenciación visual
+colores_semilla <- c("#1f77b4", "#ff7f0e", "#2ca02c", "#d62728", 
+                     "#9467bd", "#8c564b", "#e377c2", "#7f7f7f", "#bcbd22", "#17becf")
+
+# 2. Generar una caja amplia de 20 colores mediante interpolación. 
+# R usará exactamente los que necesita para los grupos del AFM y descartará el resto.
+paleta_extendida <- colorRampPalette(colores_semilla)(20)
+
+# 3. Generar el gráfico inyectando la paleta con scale_color_manual
+graf_vars_fviz <- fviz_mfa_var(res.afm, "quanti.var", 
+                               habillage = "group", 
+                               repel = TRUE, 
+                               geom = c("point", "text"), 
+                               title = "Correlación Multivariada: Contaminantes y Meteorología") +
+  # Obliga a R a usar los colores dinámicos
+  scale_color_manual(values = paleta_extendida) 
+
+print(graf_vars_fviz)
+```
+
+```{r Círculo de correlaciones de FactoMineR versión 2, warning=FALSE, message=FALSE}
+# Círculo de correlaciones coloreado por contribución estadística
+graf_contribucion <- fviz_mfa_var(res.afm, "quanti.var", 
+                                  col.var = "contrib", # Colorear por contribución
+                                  gradient.cols = c("#00AFBB", "#E7B800", "#FC4E07"),
+                                  repel = TRUE,
+                                  geom = c("point", "text"),
+                                  title = "Correlación Multivariada: Contaminantes y Meteorología")
+
+print(graf_contribucion)
+```
+
+```{r Exportación, warning=FALSE, message=FALSE}
+# 7. Exportación de Resultados del AFM
+
+# 1. Crear subcarpeta específica para el AFM en tu directorio principal
+ruta_afm <- paste0(wd, "AFM/GRAFICOS/")
+dir.create(ruta_afm, showWarnings = FALSE, recursive = TRUE)
+
+# 2. Exportar Gráfico 1: Varianza Explicada (Scree Plot)
+# Tamaño más estándar, ideal para media página
+ggsave(filename = paste0(ruta_afm, "AFM_01_Varianza_Explicada.jpeg"), 
+       plot = graf_var, 
+       width = 10, height = 6, dpi = 150)
+
+# 3. Exportar Gráfico 2: Representación de Estaciones (Grupos)
+# Ligeramente más grande para que los nombres de las estaciones y la leyenda respiren
+ggsave(filename = paste0(ruta_afm, "AFM_02_Grupos_Estaciones.jpeg"), 
+       plot = graf_grupos, 
+       width = 12, height = 8, dpi = 150)
+
+# 4. Exportar Gráfico 3.1: Círculo de Correlaciones detallado
+# Formato panorámico y muy grande porque contiene decenas de vectores de texto
+ggsave(filename = paste0(ruta_afm, "AFM_03_Correlacion_Variables_detalle1.jpeg"), 
+       plot = graf_vars, 
+       width = 14, height = 10, dpi = 300)
+
+# 5. Exportar Gráfico 3.2: Círculo de Correlaciones
+# Formato panorámico y muy grande porque contiene decenas de vectores de texto
+ggsave(filename = paste0(ruta_afm, "AFM_03_Correlacion_Variables_simple.jpeg"), 
+       plot = graf_vars_fviz, 
+       width = 14, height = 10, dpi = 300)
+
+# 6. Exportar Gráfico 3.3: Círculo de Correlaciones
+# Formato panorámico y muy grande porque contiene decenas de vectores de texto
+ggsave(filename = paste0(ruta_afm, "AFM_03_Correlacion_Variables_contrib.jpeg"), 
+       plot = graf_contribucion, 
+       width = 14, height = 10, dpi = 300)
+
+print("Gráficos del AFM exportados")
+```
+
+### 4.2. Análisis local:
+
+Corresponde al ACP por cada estación de monitoreo y permite ver la huella de contaminación local de cada sector de Bogotá, sin la influencia del resto de la ciudad.
+
+```{r ACP por estación, warning=FALSE, message=FALSE}
+### 8. Análisis de Componentes Principales (ACP) Individual
+
+# 1. Crear carpeta específica para guardar los 16 gráficos
+ruta_acp <- paste0(wd, "AFM/ACP_Estaciones/")
+dir.create(ruta_acp, showWarnings = FALSE, recursive = TRUE)
+
+# 2. Iniciar el bucle iterativo para recorrer toda la red
+for (est in estaciones_afm) {
+  
+  # A. Extraer base imputada de la estación
+  df_temp <- RMCAB.imp.v1[[est]]
+  
+  # B. Identificar qué variables existen en esta estación
+  contam_disp <- intersect(vars_contam, names(df_temp))
+  meteo_disp <- intersect(vars_meteo, names(df_temp))
+  
+  # C. Crear la base de datos numérica exclusiva para el ACP local
+  # (Se excluye el DateTime, dejando solo contaminantes y meteorología)
+  df_pca <- df_temp[, c(contam_disp, meteo_disp)]
+  df_pca <- na.omit(df_pca) # Limpiar los rezagos (ej. los 20 NAs de C.Alto.Rend)
+  
+  # D. Calcular posiciones para las variables suplementarias (Meteorología)
+  n_contam <- length(contam_disp)
+  n_meteo <- length(meteo_disp)
+  
+  # Si la estación tiene meteorología, se definen sus posiciones numéricas al final de la matriz
+  indices_sup <- if (n_meteo > 0) (n_contam + 1):(n_contam + n_meteo) else NULL
+  
+  # E. Ejecución del ACP
+  res.pca <- PCA(df_pca, 
+                 quanti.sup = indices_sup, 
+                 graph = FALSE)
+  
+  # F. Generación del Círculo de Correlaciones con Factoextra
+  graf_pca <- fviz_pca_var(res.pca, 
+                           col.var = "#1F3552",        # Azul oscuro para Contaminantes
+                           col.quanti.sup = "#D7261E", # Rojo oscuro para Meteorología
+                           repel = TRUE,
+                           title = paste("ACP Local - Estación:", est)) +
+    theme_minimal() +
+    theme(plot.title = element_text(face = "bold", size = 14, hjust = 0.5))
+  
+  # G. Exportación
+  nombre_archivo <- paste0(ruta_acp, "ACP_0", match(est, estaciones_afm), "_", est, ".jpeg")
+  
+  ggsave(filename = nombre_archivo, 
+         plot = graf_pca, 
+         width = 8, height = 6, dpi = 150)
+}
+
+print("Círculos de Correlación individuales (ACP) exportados")
+```
+
+```{r ACP individual robusto, warning=FALSE, message=FALSE}
+### 9. ACP Individual por Estación - Versión Robusta con Validación
+# Prueba para intentar solucionar que las variables suplementarias no aparecen en el código anterior
+# Con este código tampoco aparecieron :´(
+
+# 1. Preparar la ruta
+ruta_acp <- paste0(wd, "AFM/ACP_Estaciones/")
+dir.create(ruta_acp, showWarnings = FALSE, recursive = TRUE)
+
+# 2. Bucle de procesamiento
+for (est in estaciones_afm) {
+  
+  # A. Extraer y limpiar datos de la estación
+  df_temp <- RMCAB.imp.v1[[est]]
+  contam_disp <- intersect(vars_contam, names(df_temp))
+  meteo_disp <- intersect(vars_meteo, names(df_temp))
+  
+  # B. Crear matriz numérica
+  # Esto es vital: una variable constante no tiene coordenadas en el ACP
+  df_pca <- df_temp[, c(contam_disp, meteo_disp)]
+  df_pca <- na.omit(df_pca)
+  
+  # C. Crear la base de datos numérica exclusiva para el ACP local
+  df_pca <- df_temp[, c(contam_disp, meteo_disp)]
+  df_pca <- na.omit(df_pca)
+  
+  # Forzar la conversión a data.frame clásico, por si se ha usado la librería dplyr (pues el df queda con clase tibble)
+  df_pca <- as.data.frame(df_pca) 
+  
+  # Filtro de varianza para evitar errores matemáticos (eliminar variables con varianza cero)
+  varianzas <- sapply(df_pca, var)
+  cols_validas <- names(varianzas[varianzas > 0 & !is.na(varianzas)])
+  df_pca <- df_pca[, cols_validas]
+  
+  contam_final <- intersect(contam_disp, names(df_pca))
+  meteo_final <- intersect(meteo_disp, names(df_pca))
+  
+  n_contam <- length(contam_final)
+  n_meteo <- length(meteo_final)
+  
+  if (n_contam > 2) {
+    
+    # D. Determinar índices suplementarios
+    indices_sup <- if (n_meteo > 0) which(names(df_pca) %in% meteo_final) else NULL
+    
+    # E. Ejecución del ACP Matemático
+    res.pca <- PCA(df_pca, 
+                   quanti.sup = indices_sup, 
+                   graph = FALSE)
+    
+    # F. Generación del Círculo de Correlaciones
+    # no usar 'geom' (que fuerza las etiquetas y flechas) para que factoextra dibuje ambos grupos
+    graf_pca <- fviz_pca_var(res.pca, 
+                             col.var = "#1F3552",        # Azul oscuro para Contaminantes
+                             col.quanti.sup = "#D7261E", # Rojo oscuro para Meteorología
+                             repel = TRUE,
+                             title = paste("ACP Local - Estación:", est)) +
+      theme_minimal() +
+      theme(plot.title = element_text(face = "bold", size = 14, hjust = 0.5))
+    
+    # G. Exportación automática
+    nombre_archivo <- paste0(ruta_acp, "ACP_", est, ".jpeg")
+    
+    ggsave(filename = nombre_archivo, 
+           plot = graf_pca, 
+           width = 8, height = 7, dpi = 150)
+  }
+}
+```
+
+## 5. Efecto talla
+
+Los contaminantes como el $PM10$, $CO$, $NO$ y $NO_2$ son en su mayoría contaminantes primarios, emitidos directamente por los motores de combustión y en la producción energética, mientras que el OZONO ($O_3$) es un contaminante secundario que se produce en reacciones fotoquímicas, como se mencionó en la introducción, o se consume en reacciones derivadas de las condiciones atmosféricas locales. En vías de alto tráfico, el Monóxido de Nitrógeno ($NO$) recién emitido por los vehículos reacciona casi inmediatamente con el OZONO presente en el aire, "consumiéndolo" para convertirse en $NO_2$. Esta reacción se conoce como *Titulación del Ozono*: $NO + O_3 \to NO_2 + O_2$
+
+Debido a ello, siempre que el contaminante primario Óxido de Nitrógeno ($NO$) aumenta, proveniente del tráfico en horas pico, el Ozono cae drásticamente; como se puede verificar en las tendencias horarias de dichas especies, en las estaciones de monitoreo de zonas de alta movilidad vehicular (*C.Alto.Rend, Ferias, Min.Amb, Fontibon, Bosa, Kennedy, Pte.Aranda*), además de la correlación negativa mencionada en el análisis de los correlogramas. El ACP detecta esta alta correlación inversa y así el vector del OZONO se configura en el cuadrante negativo de la primera componente.
+
+Para lograr el efecto talla se debe realizar una transformación matemática del OZONO que lo ubique en el cuadrante positivo, sin embargo, dicha transformcación debe tener un sustento físico que la haga interpretable en el contexto de la contaminación ambiental y el índice de calidad del aire. Como se acaba de mencionar, la concentración de $NO_2$ y $O_3$ están altamente relacionadas e interactuan constantemente intercombirtiéndose a través de reacciones inversas
+(titulación y fotoquímica), lo cual que se conoce como ciclo de Leighton. Con base en este comportamiento se ha propuesto la definición de una nueva variable, **Oxidante Total** ($OX_T$), que corresponde a la suma de $O_3$ y $NO_2$ y define la capacidad oxidante de la atmósfera, esta conversión es aplicable debido a su estabilidad, definida por las siguientes características:
+
+1. **Interconversion:** El sistema de reacciones inversas no genera ni consume oxidantes de forma neta, sino que simplemente reparte el oxidante total entre sus dos formas ($O_3$ y $NO_2$) sin alterar la proporción total de $OX_T$.
+
+2. **Estado fotoestacionario:** Durante las horas de luz, estas especies químicas alcanzan un equilibrio en pocos minutos, donde la velocidad de formación de $O_3$ es igual a su velocidad de consumo, lo que mantiene el nivel de $OX_T$ prácticamente inalterado en el corto plazo.
+
+3. **Independencia:** Aunque las emisiones locales de tráfico (generadoras de $NO$) consumen OZONO rápidamente, este consumo se traduce en la formación de una cantidad equivalente de $NO_2$. Por lo tanto, mientras que los niveles individuales de $O_3$ o de $NO_2$ pueden fluctuar drásticamente según la proximidad al tráfico, la suma de ambos ($OX_T$) tiende a ser una medida mucho más estable en la atmósfera urbana.
+
+Al realizar el AFM con la variable **Oxidante Total** se obtienen los siguientes resultados.
+
+```{r Oxidante Total, warning=FALSE, message=TRUE}
+### 10. Oxidante Total: Contaminate primario
+
+# 1. Crear la variable Oxidante Total (OX)
+for (est in estaciones_afm) {
+  df_est <- RMCAB.imp.v1[[est]]
+  
+  # Verificar si AMBAS variables existen en la estación actual
+  if ("OZONO" %in% names(df_est) & "NO2" %in% names(df_est)) {
+    # Si ambas existen, se crea la variable
+    RMCAB.imp.v1[[est]]$OX <- df_est$OZONO + df_est$NO2
+  } else {
+    # Si falta alguna, NO se crea la columna y solo se reporta en consola
+    message(paste("Aviso: La estación", est, "no cuenta con OZONO o NO2. No se generará la variable OX."))
+  }
+}
+
+# 2. Actualizar vectores de variables para el AFM
+vars_contam_nuevo <- c("PM2.5", "PM10", "CO", "NO", "SO2", "OX")
+```
+
+```{r AFM con Oxidante Total, warning=FALSE, message=FALSE}
+# 3. Vectores actualizados (OX incluido, OZONO y NO2 por fuera)
+estaciones_afm <- names(RMCAB.imp.v1)
+vars_contam <- c("PM2.5", "PM10", "CO", "NO", "SO2", "OX")
+vars_meteo <- c("Vel.V", "Temp", "Rad.S", "HR")
+
+# 4. Extracción dinámica
+lista_afm <- list()
+for (est in estaciones_afm) {
+  df_temp <- RMCAB.imp.v1[[est]]
+  
+  contam_disponibles <- intersect(vars_contam, names(df_temp))
+  meteo_disponibles <- intersect(vars_meteo, names(df_temp))
+  
+  df_estacion <- df_temp[, c("date", contam_disponibles, meteo_disponibles)]
+  colnames(df_estacion)[-1] <- paste0(colnames(df_estacion)[-1], "_", est)
+  
+  lista_afm[[est]] <- df_estacion
+}
+
+# 5. Unir todo y organizar matriz
+datos_afm <- Reduce(function(x, y) inner_join(x, y, by = "date"), lista_afm)
+base_afm_numerica <- na.omit(datos_afm)
+base_afm <- base_afm_numerica[, -1] 
+
+# 6. Reordenar (Contaminantes primero, Meteorología después)
+# Como no todas las estaciones tienen el mismo número de columnas, se deben extraer todas las de cada tipo (contam y meteo) después del merge: en grep() la "|" equivale a (o,OR) para la búsqueda de patrones de texto.
+cols_contam <- grep(paste(vars_contam, collapse="|"), colnames(base_afm), value=TRUE)
+cols_meteo  <- grep(paste(vars_meteo, collapse="|"), colnames(base_afm), value=TRUE)
+base_afm_ordenada <- base_afm[, c(cols_contam, cols_meteo)]
+
+# 7. Calcular tamaños de grupos dinámicamente
+# sum(grepl(paste0("_", est, "$"), cols_contam)) cuenta el número de variables de contaminantes presentes en cada estación (variable_est$), tomando el nombre de la estación de "estaciones_afm" para iterar;
+# el símbolo "$" al final indica que el nombre que se está buscando en "cols_contam" (contiene el nombre de TODAS las variables de la RMCAB) debe terminar, estrictamente, en el nombre de la estación (est).
+tamano_contam <- sapply(estaciones_afm, function(est) sum(grepl(paste0("_", est, "$"), cols_contam)))
+tamano_meteo <- sapply(estaciones_afm, function(est) sum(grepl(paste0("_", est, "$"), cols_meteo)))
+
+# Si una estación no tiene ni un solo contaminante válido o ninguna variable meteorológica (la suma da 0), la condición [tamano_contam > 0] la elimina del vector final:
+tamano_grupos <- c(tamano_contam[tamano_contam > 0], tamano_meteo[tamano_meteo > 0])
+nombres_grupos <- names(tamano_grupos)
+
+# 8. Definir índices suplementarios y ejecutar AFM
+n_activos <- sum(tamano_contam > 0)
+n_suplementarios <- sum(tamano_meteo > 0)
+indices_sup <- (n_activos + 1):(n_activos + n_suplementarios)
+tipo_vars <- rep("s", length(tamano_grupos))
+
+# 9. Ejecución del nuevo modelo con OX
+res.afm.ox <- MFA(base_afm_ordenada, 
+                  group = tamano_grupos, 
+                  type = tipo_vars, 
+                  name.group = nombres_grupos, 
+                  num.group.sup = indices_sup, 
+                  graph = FALSE)
+
+# 9.1. Generar el Círculo de Correlaciones para verificar el Efecto Talla
+colores_semilla <- c("#1f77b4", "#ff7f0e", "#2ca02c", "#d62728", 
+                     "#9467bd", "#8c564b", "#e377c2", "#7f7f7f", "#bcbd22", "#17becf")
+paleta_extendida <- colorRampPalette(colores_semilla)(40)
+
+graf_vars_ox <- fviz_mfa_var(res.afm.ox, "quanti.var", 
+                             habillage = "group", 
+                             repel = TRUE, 
+                             geom = c("point", "text"), 
+                             title = "Nuevo AFM: Comprobación de Efecto Talla con OX") +
+                scale_color_manual(values = paleta_extendida) 
+
+print(graf_vars_ox)
+```
+
+```{r Círculo de correlaciones detallado AFM_OX, warning=FALSE, message=FALSE}
+# 1. Extraer coordenadas de las variables (Círculo de correlación)
+df_act_vars_ox <- as.data.frame(res.afm.ox$quanti.var$coord[, 1:2])
+df_act_vars_ox$Clase <- "Contaminante"
+
+df_sup_vars_ox <- as.data.frame(res.afm.ox$quanti.var.sup$coord[, 1:2])
+df_sup_vars_ox$Clase <- "Meteorologia"
+
+# 2. Unir todo y organizar metadatos
+df_todas_vars_ox <- rbind(df_act_vars_ox, df_sup_vars_ox)
+colnames(df_todas_vars_ox)[1:2] <- c("Dim1", "Dim2")
+df_todas_vars_ox$Nombre <- rownames(df_todas_vars_ox)
+
+# Extraer el nombre de la estación (todo lo que está después del último guión bajo)
+df_todas_vars_ox$Estacion <- sub(".*_", "", df_todas_vars_ox$Nombre)
+
+# 3. Construir el Círculo de Correlaciones Matemáticamente Exacto
+graf_ccorrel_ox <- ggplot(df_todas_vars_ox, aes(x = Dim1, y = Dim2)) +
+  # 3.1. Dibujar el círculo unitario (radio 1) de fondo
+  annotate("path", 
+           x = cos(seq(0, 2*pi, length.out=100)), 
+           y = sin(seq(0, 2*pi, length.out=100)), 
+           color="darkgray", linetype="dashed") +
+  
+  # 3.2. Líneas de los ejes centrales
+  geom_hline(yintercept = 0, linetype = "dashed", color = "darkgray") +
+  geom_vline(xintercept = 0, linetype = "dashed", color = "darkgray") +
+  
+  # 3.3. LA CLAVE: Forzar que todo vector nazca en el origen (x=0, y=0)
+  geom_segment(aes(x = 0, y = 0, xend = Dim1, yend = Dim2, 
+                   color = Estacion, linetype = Clase),
+               arrow = arrow(length = unit(0.2, "cm"), type = "closed"), 
+               linewidth = 0.6, alpha = 0.8) +
+  
+  # 3.4. Textos en las puntas 
+  # Se usa segment.color="lightgray" para que las líneas que separan el texto no se confundan con los vectores matemáticos
+  geom_text_repel(aes(label = sub("_.*", "", Nombre),
+                  color = Estacion),
+                  size = 3.5, fontface = "bold", 
+                  segment.color = "lightgray", 
+                  max.overlaps = 50, 
+                  show.legend = FALSE) +
+  
+  # 3.5. Diferenciación visual por tipo de variable
+  # Contaminantes (línea continua) y Meteorología (línea punteada)
+  scale_linetype_manual(name = "Tipo de Variable", 
+                        values = c("Contaminante" = "solid", "Meteorologia" = "dotted")) +
+  
+  # 3.6. Forzar proporción 1:1 para que el círculo no se vuelva un óvalo
+  coord_fixed(ratio = 1, xlim = c(-1.1, 1.1), ylim = c(-1.1, 1.1)) +
+  
+  # 3.7. Etiquetas y Tema general
+  labs(title = expression(paste("Círculo de Correlaciones - AFM variable ", OX[T])),
+       x = paste0("Dimensión 1 (", var_dim1, "%)"),
+       y = paste0("Dimensión 2 (", var_dim2, "%)")) +
+  theme_bw() +
+  theme(legend.position = "bottom",
+        plot.title = element_text(face = "bold", size = 16),
+        legend.title = element_text(face = "bold"),
+        # Hacer que la leyenda de estaciones sea de 2 columnas para que no se salga de la pantalla
+        legend.box = "vertical") +
+  guides(color = guide_legend(ncol = 6))
+
+print(graf_ccorrel_ox)
+```
+
+```{r Gráico de grupos AFM_OX, warning=FALSE, message=FALSE}
+# 1. Extraer coordenadas de grupos ACTIVOS (Contaminantes)
+df_activos <- as.data.frame(res.afm.ox$group$coord[, 1:2])
+df_activos$Tipo <- "active"
+
+# 2. Extraer coordenadas de grupos SUPLEMENTARIOS (Meteorología)
+# FactoMineR guarda estos en un sub-objeto distinto llamado coord.sup
+df_sup <- as.data.frame(res.afm.ox$group$coord.sup[, 1:2])
+df_sup$Tipo <- "sup"
+
+# 3. Unir ambas tablas en una sola base de datos para el gráfico
+df_grupos <- rbind(df_activos, df_sup)
+colnames(df_grupos)[1:2] <- c("Dim1", "Dim2") # Estandarizar nombres
+df_grupos$Nombre <- rownames(df_grupos)       # Nombre de las estaciones
+
+# 4. Extraer los porcentajes de varianza para los ejes
+var_dim1 <- round(res.afm.ox$eig[1, 2], 1)
+var_dim2 <- round(res.afm.ox$eig[2, 2], 1)
+
+# 5. Construir el gráfico con control absoluto desde ggplot2
+graf_grupos_ox <- ggplot(df_grupos, aes(x = Dim1, y = Dim2, color = Tipo, shape = Tipo, label = Nombre)) +
+  # Ejes centrales de referencia
+  geom_hline(yintercept = 0, linetype = "dashed", color = "darkgray") +
+  geom_vline(xintercept = 0, linetype = "dashed", color = "darkgray") +
+  # Geometría de los puntos
+  geom_point(size = 4, alpha = 0.8) +
+  # Textos separados automáticamente (aumentamos max.overlaps para que no oculte ninguno)
+  geom_text_repel(fontface = "bold", size = 6, show.legend = FALSE, max.overlaps = 30) +
+  # Mapeo estricto de colores
+  scale_color_manual(name = "Variables", 
+                     values = c("active" = "#1F3552", "sup" = "#D7261E"),
+                     labels = c("Contaminantes (Activos)", "Meteorología (Suplementarios)")) +
+  # Mapeo estricto de formas geométricas
+  scale_shape_manual(name = "Variables", 
+                     values = c("active" = 16, "sup" = 17),
+                     labels = c("Contaminantes (Activos)", "Meteorología (Suplementarios)")) +
+  # Etiquetas de los ejes dinámicas con su varianza
+  labs(title = "Representación de las Estaciones en el AFM-OX",
+       x = paste0("Dimensión 1 (", var_dim1, "%)"),
+       y = paste0("Dimensión 2 (", var_dim2, "%)")) +
+  # Tema visual limpio y formal
+  theme_bw() +
+  theme(legend.position = "bottom",
+        plot.title = element_text(face = "bold", size = 18),
+        legend.title = element_text(face = "bold"),
+        legend.text = element_text(size = 18),
+        axis.title = element_text(size = 18),
+        axis.text = element_text(size = 16))
+
+print(graf_grupos_ox)
+```
+
+```{r Exportación gráficos AFM_OX, warning=FALSE, message=FALSE}
+ruta_afm_ox <- paste0(wd, "AFM/OX/")
+dir.create(ruta_afm_ox, showWarnings = FALSE, recursive = TRUE)
+
+# 9.2. Gráfico de Varianza Explicada (Scree Plot)
+graf_var_ox <- fviz_eig(res.afm.ox, 
+                     addlabels = TRUE, 
+                     ylim = c(0, 50),
+                     main = "Varianza Explicada por Dimensión en AFM-OX",
+                     barfill = "#4271AE", 
+                     barcolor = "#1F3552") + 
+  theme(text = element_text(size = 18))
+
+ggsave(filename = paste0(ruta_afm_ox, "AFM_OX_Varianza_Explicada.jpeg"), 
+       plot = graf_var_ox, 
+       width = 10, height = 6, dpi = 150)
+
+print(graf_var_ox)
+
+# 9.3. Representación de los Grupos (Estaciones de Monitoreo)
+ggsave(filename = paste0(ruta_afm_ox, "AFM_OX_Grupos_Estaciones.jpeg"), 
+       plot = graf_grupos_ox, 
+       width = 12, height = 8, dpi = 150)
+
+# 9.4. Círculo de correlaciones (minimalista)
+ggsave(filename = paste0(ruta_afm_ox, "AFM_0X_Correlacion_Variables_simple.jpeg"), 
+       plot = graf_vars_ox, 
+       width = 14, height = 10, dpi = 300)
+
+# 9.5. Círculo de correlaciones (detallado)
+ggsave(filename = paste0(ruta_afm_ox, "AFM_0X_Correlacion_Variables.jpeg"), 
+       plot = graf_ccorrel_ox, 
+       width = 14, height = 10, dpi = 300)
+```
+
+Se extraen círculos de correlación de los ACP de cada estación con la variable **Oxidante Total**.
+
+```{r ACP-OX individual robusto, warning=FALSE, message=FALSE}
+### 9. ACP Individual por Estación - Versión Robusta con Validación
+# Prueba para intentar solucionar que las variables suplementarias no aparecen en el código anterior
+# Con este código tampoco aparecieron :´(
+
+# 1. Preparar la ruta
+ruta_acp_ox <- paste0(ruta_afm_ox, "ACP_Estaciones/")
+dir.create(ruta_acp, showWarnings = FALSE, recursive = TRUE)
+
+# 2. Bucle de procesamiento
+for (est in estaciones_afm) {
+  
+  # A. Extraer y limpiar datos de la estación
+  df_temp <- RMCAB.imp.v1[[est]]
+  contam_disp <- intersect(vars_contam, names(df_temp))
+  meteo_disp <- intersect(vars_meteo, names(df_temp))
+  
+  # B. Crear matriz numérica
+  # Esto es vital: una variable constante no tiene coordenadas en el ACP
+  df_pca <- df_temp[, c(contam_disp, meteo_disp)]
+  df_pca <- na.omit(df_pca)
+  
+  # C. Crear la base de datos numérica exclusiva para el ACP local
+  df_pca <- df_temp[, c(contam_disp, meteo_disp)]
+  df_pca <- na.omit(df_pca)
+  
+  # Forzar la conversión a data.frame clásico, por si se ha usado la librería dplyr (pues el df queda con clase tibble)
+  df_pca <- as.data.frame(df_pca) 
+  
+  # Filtro de varianza para evitar errores matemáticos (eliminar variables con varianza cero)
+  varianzas <- sapply(df_pca, var)
+  cols_validas <- names(varianzas[varianzas > 0 & !is.na(varianzas)])
+  df_pca <- df_pca[, cols_validas]
+  
+  contam_final <- intersect(contam_disp, names(df_pca))
+  meteo_final <- intersect(meteo_disp, names(df_pca))
+  
+  n_contam <- length(contam_final)
+  n_meteo <- length(meteo_final)
+  
+  if (n_contam > 2) {
+    
+    # D. Determinar índices suplementarios
+    indices_sup <- if (n_meteo > 0) which(names(df_pca) %in% meteo_final) else NULL
+    
+    # E. Ejecución del ACP Matemático
+    res.pca <- PCA(df_pca, 
+                   quanti.sup = indices_sup, 
+                   graph = FALSE)
+    
+    # F. Generación del Círculo de Correlaciones
+    # no usar 'geom' (que fuerza las etiquetas y flechas) para que factoextra dibuje ambos grupos
+    graf_pca <- fviz_pca_var(res.pca, 
+                             col.var = "#1F3552",        # Azul oscuro para Contaminantes
+                             col.quanti.sup = "#D7261E", # Rojo oscuro para Meteorología
+                             repel = TRUE,
+                             title = paste("ACP Local - Estación:", est)) +
+      theme_minimal() +
+      theme(plot.title = element_text(face = "bold", size = 14, hjust = 0.5))
+    
+    # G. Exportación automática
+    nombre_archivo <- paste0(ruta_acp_ox, "ACP_OX_", est, ".jpeg")
+    
+    ggsave(filename = nombre_archivo, 
+           plot = graf_pca, 
+           width = 8, height = 7, dpi = 150)
+  }
+}
+```
+
+## 6. Análisis de conglomerados
+
+Se realiza la generación de clusters para ilustrar la posibilidad de ejecutar el AFM sobre estaciones seleccionadas de cada conglomerado y así definir un índice de calidad más generalizado, o analizar cada grupo y estudiar por separado los diferentes perfiles de contaminación que se puedan presentar en la ciudad, o según se requiera de acuerdo con las definiciones de los investigadores para quienes sea de utilidad el presente análisis.
+
+```{r Cluster Analisys, warning=FALSE, message=FALSE}
+### 11. Análisis de Conglomerados (Similitud Espacial de la Red)
+
+# 1. Extraer las coordenadas matemáticas de las estaciones
+# res.afm.ox$group$coord contiene la posición de cada grupo en todas las dimensiones.
+# Usar [1:n_activos, ] para aislar estrictamente a los bloques de contaminantes, dejando por fuera a los bloques suplementarios de meteorología.
+coord_estaciones <- res.afm.ox$group$coord[1:n_activos, ]
+
+# 2. Calcular la matriz de distancias Euclidianas en el espacio multivariado
+distancias_red <- dist(coord_estaciones, method = "euclidean")
+
+# 3. Ejecutar el Clustering Jerárquico usando el método de Ward
+# Ward.D2 es altamente sensible a agrupar estaciones con perfiles de contaminación idénticos
+hc_estaciones <- hclust(distancias_red, method = "ward.D2")
+
+# 4. Visualización del Dendrograma
+# Se inicia con un corte en K = 4 grupos, pero se puede ajustar este número según se requiera.
+graf_cluster <- fviz_dend(hc_estaciones, 
+                          k = 3,                 # Grupos, para zonas de comportamiento
+                          cex = 1,               # Tamaño de la letra
+                          k_colors = c("#1f77b4", "#ff7f0e", "#2ca02c", "#d62728"),
+                          color_labels_by_k = TRUE, 
+                          rect = TRUE,           # Enmarca los clústeres para mayor claridad
+                          rect_border = "jco", 
+                          rect_fill = TRUE,
+                          main = "Dendrograma de Similitud: Optimización de la RMCAB",
+                          xlab = "Estaciones de Monitoreo", 
+                          ylab = "Distancia de Agrupamiento (Ward)") +
+                theme_minimal() +
+                theme(plot.title = element_text(face = "bold", size = 16, hjust = 0.5),
+                      axis.text = element_text(size = 14),
+                      axis.title = element_text(size = 16)) +
+                ylim(-0.25, 0.75)
+
+# 5. Exportar el gráfico para el documento
+ggsave(filename = paste0(ruta_afm_ox, "Grupos/AFM_OX_Cluster_Estaciones.jpeg"), 
+       plot = graf_cluster, 
+       width = 10, height = 7, dpi = 150)
+
+print(graf_cluster)
+```
+
+## 7. Índice Multivariado de Calidad del Aire de Bogotá
+
+Dado que en la matriz de datos de la RMCAB cada contaminate no es una sola columna, sino 16 columnas distintas, una por cada estación, se extrae la contribución individual de todas las variables activas en la primera componente del AFM y luego se promedia, para cada contaminante. Finalmente, se normaliza para que la suma sea exactamente 1, o el equivalente a 100%, cumpliendo con la estructura estándar de un Índice Sintético de la OCDE.
+
+```{r Contribución de Loadings AFM, warning=FALSE, message=TRUE}
+### 12. Extracción de Pesos (Ponderadores) para el Índice Sintético
+
+# 1. Extraer las contribuciones matemáticas de todas las variables a la Dimensión 1
+contrib_dim1 <- res.afm.ox$quanti.var$contrib[, 1]
+
+# 2. Crear un data.frame estructurado
+df_contrib <- data.frame(
+  Variable_Local = names(contrib_dim1),
+  Contribucion = contrib_dim1
+)
+
+# 3. Separar el nombre del contaminante del nombre de la estación
+# Extraer todo lo que está ANTES del primer guion bajo
+df_contrib$Contaminante <- sub("_.*", "", df_contrib$Variable_Local)
+
+# 4. Calcular el Peso Global Promedio por Contaminante
+# Promediar la contribución del contaminante en toda la red
+pesos_brutos <- aggregate(Contribucion ~ Contaminante, data = df_contrib, FUN = mean)
+
+# 5. Normalizar los pesos para que sumen exactamente 1 (100%)
+# Esto garantiza que el índice final sea interpretable y escalable
+suma_total <- sum(pesos_brutos$Contribucion)
+pesos_brutos$Peso_Normalizado <- pesos_brutos$Contribucion / suma_total
+
+# 6. Ordenar de mayor a menor peso e imprimir el resultado
+pesos_finales <- pesos_brutos[order(-pesos_brutos$Peso_Normalizado), ]
+rownames(pesos_finales) <- NULL # Limpiar índices
+print("Pesos estadísticos para el Índice Sintético:")
+print(pesos_finales)
+
+# 7. Visualización de los Pesos
+graf_pesos <- ggplot(pesos_finales, aes(x = reorder(Contaminante, Peso_Normalizado), 
+                                        y = Peso_Normalizado, 
+                                        fill = Contaminante)) +
+  geom_bar(stat = "identity", color = "black", alpha = 0.8, show.legend = FALSE) +
+  geom_text(aes(label = scales::percent(Peso_Normalizado, accuracy = 0.1)), 
+            hjust = -0.2, fontface = "bold") +
+  coord_flip() + # Barras horizontales para mejor lectura
+  scale_y_continuous(labels = scales::percent, expand = expansion(mult = c(0, 0.15))) +
+  scale_fill_brewer(palette = "Blues", direction = -1) +
+  labs(title = "Ponderación de Contaminantes (Pesos del Índice)",
+       subtitle = "Extraídos de las contribuciones a la Dimensión 1 del AFM",
+       x = "Contaminante Atmosférico",
+       y = "Peso Normalizado (Aporte al Índice)") +
+  theme_classic() +
+  theme(plot.title = element_text(face = "bold", size = 14))
+
+# 8. Exportar gráfico
+ggsave(filename = paste0(wd, "AFM/OX/AFM_OX_Pesos_Indice.jpeg"), 
+       plot = graf_pesos, width = 8, height = 5, dpi = 150)
+```
+
+```{r Tabla de pesos estadísticos, warning=FALSE, message=FALSE}
+# 1. Crear una copia temporal para no alterar los datos numéricos originales
+tabla_pesos <- pesos_finales
+
+# 2. Formatear los valores para publicación
+tabla_pesos$Contribucion <- round(tabla_pesos$Contribucion, 4)
+tabla_pesos$Peso_Normalizado <- scales::percent(tabla_pesos$Peso_Normalizado, accuracy = 0.1)
+
+# 3. Imprimir la tabla con kable
+kable(tabla_pesos,
+      col.names = c("Contaminante", "Contribución Bruta (Dim 1)", "Peso Ponderado (%)"),
+      align = c("l", "c", "c"),
+      caption = "Ponderadores del Índice Sintético de Calidad del Aire de Bogotá") %>%
+  # El siguiente bloque aplica estilos si se compila en HTML o PDF. 
+  # Si se compila en Word, se puede omitir desde aquí en adelante.
+  kable_styling(bootstrap_options = c("striped", "hover", "condensed"), 
+                full_width = FALSE, 
+                position = "center") %>%
+  column_spec(1, bold = TRUE) %>%
+  row_spec(0, bold = TRUE, color = "white", background = "#1F3552")
+
+# 4. Exportación
+write.xlsx(pesos_finales, 
+           file = paste0(wd, "AFM/OX/Ponderadores_ICA_Bogota.xlsx"),
+           sheetName = "Pesos_AFM", 
+           overwrite = TRUE)
+```
+
+## 8. Validación del IMCA de Bogotá
+
+Se calcula y grafica el histórico del índice de calidad a la base de datos, teniendo presente que la concentración de contaminates debe encontrarse estandarizada para el cálculo.
+
+```{r Cálculo de IMCAB, warning=FALSE, message=FALSE}
+### 13. Cálculo de la Serie de Tiempo del ICA Sintético
+# 1. Crear un vector con los pesos extraídos
+w <- setNames(pesos_finales$Peso_Normalizado, pesos_finales$Contaminante)
+
+# 2. Bucle para calcular el IMCA en cada estación
+for (est in estaciones_afm) {
+  df <- RMCAB.imp.v1[[est]]
+  
+  # Identificación de contaminantes por estación
+  contam_presentes <- intersect(names(w), names(df))
+  
+  # Seleccionar y estandarizarlas (Z-score) dichas columnas 
+  datos_z <- scale(df[, contam_presentes])
+  
+  # Aplicar la suma ponderada: Multiplicar cada columna Z por su peso w_i
+  # Usando multiplicación de matriz por vector y suma de filas
+  ica_vector <- rowSums(t(t(datos_z) * w[contam_presentes]))
+  
+  # Guardar el resultado en la lista maestra
+  RMCAB.imp.v1[[est]]$ICA_Sintetico <- ica_vector
+}
+
+# 3. Crear una base de datos consolidada para graficar (Formato Largo)
+lista_series <- lapply(estaciones_afm, function(est) {
+  data.frame(date = RMCAB.imp.v1[[est]]$date, 
+             ICA = RMCAB.imp.v1[[est]]$ICA_Sintetico, 
+             Estacion = est)
+})
+
+df_grafico_ica <- bind_rows(lista_series)
+
+# 4. Visualización de la Evolución del ICA en Bogotá
+graf_series_ica <- ggplot(df_grafico_ica, aes(x = date, y = ICA, color = Estacion)) +
+  geom_line(alpha = 0.5) +
+  geom_smooth(aes(group = 1), color = "black", size = 1.2, se = FALSE) + # Tendencia central de la ciudad
+  geom_hline(yintercept = 0, linetype = "dashed", color = "darkgray", linewidth = 0.8) +
+  # Control total sobre el eje X (Fechas)
+  # date_breaks = "1 month" pone una división cada mes. 
+  # date_labels = "%b %Y" le da el formato visual (ej: "ene 2025")
+  scale_x_datetime(date_breaks = "1 month", 
+                   date_labels = "%b %Y", 
+                   expand = c(0.02, 0)) +
+  labs(title = "Evolución Horaria del Índice Multivariado de Calidad del Aire (IMCA)",
+       subtitle = "Basado en Pesos Multivariados (Dimensión 1 AFM). Línea negra: Promedio Ciudad.",
+       x = "Fecha",
+       y = "Puntaje del Índice (Valores Estandarizados)") +
+  theme_minimal() +
+  theme(legend.position = "none",  # Se omite la leyenda para no saturar
+        plot.title = element_text(face = "bold", size = 18),
+        plot.subtitle = element_text(size = 16, italic = TRUE),
+        axis.title = element_text(face = "bold", size = 18),
+        axis.text = element_text(size = 16),
+        axis.text.x = element_text(angle = 45, hjust = 1, face = "bold"))
+
+print(graf_series_ica)
+
+# 5. Exportar los resultados históricos a CSV para tu análisis posterior
+write.csv(df_grafico_ica, paste0(ruta_afm_ox, "Series/Series_Historicas_IMCA_Bogota.csv"), row.names = FALSE)
+```
+
+Se contrasta parejas de estaciones de aire contaminado vs aire limpio, determinadas por el dendograma obtenido en el análisis de clonglomerados.
+
+```{r Fontibón vs. Usaquén, warning=FALSE, message=FALSE}
+### 13.1. Contraste de Series de Tiempo: Fontibón vs. Usaquén
+# 1. Ruta de exportación
+ruta_series <- paste0(wd, "AFM/OX/Series/")
+dir.create(ruta_series, showWarnings = FALSE, recursive = TRUE)
+
+# 2. Filtrar la base consolidada únicamente para las dos estaciones de contraste
+df_contraste <- df_grafico_ica %>% 
+  filter(Estacion %in% c("Mov.Fontib", "Usaquen"))
+
+# 3. Construir el gráfico de comparación directa
+graf_comparativo_ica <- ggplot(df_contraste, aes(x = date, y = ICA, color = Estacion)) +
+  # Líneas suavizadas con alpha para ver la volatilidad horaria de fondo
+  geom_line(alpha = 0.3, linewidth = 0.4) +
+  # Ajuste paramétrico (Loess o GAM) para ver la tendencia limpia sin el ruido horario
+  geom_smooth(linewidth = 1.2, se = TRUE, alpha = 0.1) +
+  # Línea de referencia en Y = 0 (El promedio teórico de toda Bogotá)
+  geom_hline(yintercept = 0, linetype = "dashed", color = "darkgray", linewidth = 0.8) +
+  # Paleta de colores formal y de alto contraste
+  scale_color_manual(name = "Estación de Monitoreo",
+                     values = c("Mov.Fontib" = "#D7261E", "Usaquen" = "#1F3552"),
+                     labels = c("Fontibón (Zona Crítica)", "Usaquén (Zona Limpia)")) +
+  labs(title = "Contraste Espacio-Temporal de la Calidad del Aire en Bogotá",
+       subtitle = "Comparativa del Índice Sintético (ICA) entre la estación más contaminada y la más limpia",
+       x = "Línea de Tiempo",
+       y = "Puntaje del Índice (Unidades de Desviación Estándar Z)") +
+  theme_minimal() +
+  theme(plot.title = element_text(face = "bold", size = 14),
+        plot.subtitle = element_text(size = 11, italic = TRUE),
+        legend.position = "bottom",
+        legend.title = element_text(face = "bold"),
+        axis.title = element_text(face = "bold"),
+        panel.grid.minor = element_blank())
+
+# 4. Desplegar el gráfico en la consola de R
+print(graf_comparativo_ica)
+
+# 5. Exportación de Gráficos Cronológicos del ICA
+# Exportar Gráfico Global
+ggsave(filename = paste0(ruta_series, "ICA_01_Series_Global_RMCAB.jpeg"), 
+       plot = graf_series_ica, 
+       width = 14, height = 7, dpi = 300)
+
+# Exportar Gráfico de Contraste (Fontibón vs Usaquén)
+ggsave(filename = paste0(ruta_series, "ICA_02_Contraste_Fontibon_Usaquen.jpeg"), 
+       plot = graf_comparativo_ica, 
+       width = 12, height = 6, dpi = 300)
+```
+
+```{r contraste Kennedy vs Usaquén a 1 año, warning=FALSE, message=FALSE}
+### 13.1. Contraste de Series de Tiempo: Zoom a un solo año
+# 1. Filtrar la base consolidada únicamente para las dos estaciones de contraste
+df_contraste <- df_grafico_ica %>% 
+  filter(Estacion %in% c("Kennedy", "Usaquen"))
+
+# 1. Filtrar los datos para un solo año, usar cin el formato "YYYY-MM-DD"
+df_contraste_zoom <- df_contraste %>% 
+  filter(date >= as.POSIXct("2023-01-01") & date <= as.POSIXct("2023-12-31"))
+
+# 2. Construir el gráfico con el nuevo eje de tiempo
+graf_zoom_ica <- ggplot(df_contraste_zoom, aes(x = date, y = ICA, color = Estacion)) +
+  geom_line(alpha = 0.3, linewidth = 0.4) +
+  geom_smooth(linewidth = 1.2, se = TRUE, alpha = 0.1) +
+  geom_hline(yintercept = 0, linetype = "dashed", color = "darkgray", linewidth = 0.8) +
+  
+  # Control total sobre el eje X (Fechas)
+  # date_breaks = "1 month" pone una división cada mes
+  # date_labels = "%b %Y" le da el formato visual (ej: "ene 2025")
+  scale_x_datetime(date_breaks = "1 month", 
+                   date_labels = "%b %Y", 
+                   expand = c(0.02, 0)) +
+  
+  scale_color_manual(name = "Estación de Monitoreo",
+                     values = c("Kennedy" = "#D7261E", "Usaquen" = "#1F3552"),
+                     labels = c("Kennedy (Zona Crítica)", "Usaquén (Zona Limpia)")) +
+  labs(title = "Evolución Estacional del Índice Multivariado de Calidad del Aire",
+       subtitle = "Contraste Kennedy vs. Usaquén año 2023",
+       x = "Línea Temporal",
+       y = "Puntaje del Índice (IMCA)") +
+  theme_minimal() +
+  theme(plot.title = element_text(face = "bold", size = 18),
+        plot.subtitle = element_text(size = 16, italic = TRUE),
+        legend.position = "bottom",
+        legend.title = element_text(face = "bold", size = 18),
+        legend.text = element_text(size = 16),
+        axis.title = element_text(face = "bold", size = 18),
+        # Inclinar el texto del eje X a 45 grados para que no se superpongan los meses
+        axis.text.x = element_text(angle = 45, hjust = 1, face = "bold"),
+        axis.text = element_text(size = 16))
+
+# Desplegar el gráfico
+print(graf_zoom_ica)
+
+# Exportar el nuevo gráfico en alta resolución
+ggsave(filename = paste0(ruta_series, "ICA_06_Zoom_Anual_Kennedy_Usaquen.jpeg"), 
+       plot = graf_zoom_ica, 
+       width = 12, height = 6, dpi = 300)
+```
+
+```{r Kennedy vs Ciudad Bolívar, warning=FALSE, message=FALSE}
+### 13.1. Contraste de Series de Tiempo: Kennedy vs. Ciudad Bolívar
+# 1. Ruta de exportación
+ruta_series <- paste0(wd, "AFM/OX/Series/")
+dir.create(ruta_series, showWarnings = FALSE, recursive = TRUE)
+
+# 2. Filtrar la base consolidada únicamente para las dos estaciones de contraste
+df_contraste <- df_grafico_ica %>% 
+  filter(Estacion %in% c("Kennedy", "C.Bolivar"))
+
+# 3. Construir el gráfico de comparación directa
+graf_comparativo_ica <- ggplot(df_contraste, aes(x = date, y = ICA, color = Estacion)) +
+  # Líneas suavizadas con alpha para ver la volatilidad horaria de fondo
+  geom_line(alpha = 0.3, linewidth = 0.4) +
+  # Ajuste paramétrico (Loess o GAM) para ver la tendencia limpia sin el ruido horario
+  geom_smooth(linewidth = 1.2, se = TRUE, alpha = 0.1) +
+  # Línea de referencia en Y = 0 (El promedio teórico de toda Bogotá)
+  geom_hline(yintercept = 0, linetype = "dashed", color = "darkgray", linewidth = 0.8) +
+  # Paleta de colores formal y de alto contraste
+  scale_color_manual(name = "Estación de Monitoreo",
+                     values = c("Kennedy" = "#D7261E", "C.Bolivar" = "#1F3552"),
+                     labels = c("Kennedy (Zona Crítica)", "Ciudad Bolívar (Zona Limpia)")) +
+  labs(title = "Contraste Espacio-Temporal de la Calidad del Aire en Bogotá",
+       subtitle = "Comparativa del Índice Sintético (ICA) entre la estación más contaminada y la más limpia",
+       x = "Línea de Tiempo",
+       y = "Puntaje del Índice (Unidades de Desviación Estándar Z)") +
+  theme_minimal() +
+  theme(plot.title = element_text(face = "bold", size = 14),
+        plot.subtitle = element_text(size = 11, italic = TRUE),
+        legend.position = "bottom",
+        legend.title = element_text(face = "bold"),
+        axis.title = element_text(face = "bold"),
+        panel.grid.minor = element_blank())
+
+# 4. Desplegar el gráfico en la consola de R
+print(graf_comparativo_ica)
+
+# 5. Exportación de Gráficos Cronológicos del ICA
+# Exportar Gráfico de Contraste (Fontibón vs Usaquén)
+ggsave(filename = paste0(ruta_series, "ICA_03_Contraste_Kenedy_CBolivar.jpeg"), 
+       plot = graf_comparativo_ica, 
+       width = 12, height = 6, dpi = 300)
+```
+
+```{r Puente Aranda vs Usaquén, warning=FALSE, message=FALSE}
+### 13.1. Contraste de Series de Tiempo: Pte.Aranda vs. Usaquén
+# 1. Ruta de exportación
+ruta_series <- paste0(wd, "AFM/OX/Series/")
+dir.create(ruta_series, showWarnings = FALSE, recursive = TRUE)
+
+# 2. Filtrar la base consolidada únicamente para las dos estaciones de contraste
+df_contraste <- df_grafico_ica %>% 
+  filter(Estacion %in% c("Pte.Aranda", "Usaquen"))
+
+# 3. Construir el gráfico de comparación directa
+graf_comparativo_ica <- ggplot(df_contraste, aes(x = date, y = ICA, color = Estacion)) +
+  # Líneas suavizadas con alpha para ver la volatilidad horaria de fondo
+  geom_line(alpha = 0.3, linewidth = 0.4) +
+  # Ajuste paramétrico (Loess o GAM) para ver la tendencia limpia sin el ruido horario
+  geom_smooth(linewidth = 1.2, se = TRUE, alpha = 0.1) +
+  # Línea de referencia en Y = 0 (El promedio teórico de toda Bogotá)
+  geom_hline(yintercept = 0, linetype = "dashed", color = "darkgray", linewidth = 0.8) +
+  # Paleta de colores formal y de alto contraste
+  scale_color_manual(name = "Estación de Monitoreo",
+                     values = c("Pte.Aranda" = "#D7261E", "Usaquen" = "#1F3552"),
+                     labels = c("Pte.Aranda (Zona Crítica)", "Usaquén (Zona Limpia)")) +
+  labs(title = "Contraste Espacio-Temporal de la Calidad del Aire en Bogotá",
+       subtitle = "Comparativa del Índice Sintético (ICA) entre la estación más contaminada y la más limpia",
+       x = "Línea de Tiempo",
+       y = "Puntaje del Índice (Unidades de Desviación Estándar Z)") +
+  theme_minimal() +
+  theme(plot.title = element_text(face = "bold", size = 14),
+        plot.subtitle = element_text(size = 11, italic = TRUE),
+        legend.position = "bottom",
+        legend.title = element_text(face = "bold"),
+        axis.title = element_text(face = "bold"),
+        panel.grid.minor = element_blank())
+
+# 4. Desplegar el gráfico en la consola de R
+print(graf_comparativo_ica)
+
+# 5. Exportación de Gráficos Cronológicos del ICA
+# Exportar Gráfico de Contraste (Fontibón vs Usaquén)
+ggsave(filename = paste0(ruta_series, "ICA_05_Contraste_PteAranda_Usaquen.jpeg"), 
+       plot = graf_comparativo_ica, 
+       width = 12, height = 6, dpi = 300)
+```
+
+### 8.1. Comparación de Resultados AFM y ACP local
+
+Dado que se ha comporbado que la ciudad respira al unísono se realiza una comparación del ICA general, extraído del AFM, y del ICA local en la estación *Kennedy*, extraído del ACP particular.
+
+```{r Vectores propios de Kennedy desde el AFM, arning=FALSE, message=FALSE}
+# Círculo de correlaciones de Kennedy desde el AFM:
+# 1. Extraer las coordenadas exactas de todas las variables del modelo AFM
+# En FactoMineR, las coordenadas de las flechas (correlaciones) están acá:
+coords_vars <- as.data.frame(res.afm.ox$quanti.var$coord)
+
+# 2. Filtrar estrictamente los vectores de la estación Kennedy
+vars_kennedy <- c("PM2.5_Kennedy", "PM10_Kennedy", "CO_Kennedy", "NO_Kennedy", "OX_Kennedy", "SO2_Kennedy")
+
+# Extracción de dichas filas
+coords_kennedy <- coords_vars[rownames(coords_vars) %in% vars_kennedy, ]
+
+# Limpiar los nombres para que en el gráfico solo diga "PM10", "O3", etc. y quitar "_Kennedy" del texto para que el mapa sea más limpio
+nombres_limpios <- gsub("_Kennedy", "", rownames(coords_kennedy))
+
+# 3. Construir la geometría del círculo exterior (Radio = 1)
+theta <- seq(0, 2*pi, length = 200)
+circulo_base <- data.frame(x = cos(theta), y = sin(theta))
+
+# 4. Ensamblar el gráfico de alta resolución
+graf_circulo_kennedy <- ggplot() +
+  # A. El círculo límite
+  geom_path(data = circulo_base, aes(x, y), color = "darkgray", linewidth = 0.8) +
+  
+  # B. Los ejes cartesianos (cruzando por el cero)
+  geom_hline(yintercept = 0, linetype = "dashed", color = "gray60", linewidth = 0.6) +
+  geom_vline(xintercept = 0, linetype = "dashed", color = "gray60", linewidth = 0.6) +
+  
+  # C. Los VECTORES de Kennedy
+  geom_segment(data = coords_kennedy,
+               aes(x = 0, y = 0, xend = Dim.1, yend = Dim.2),
+               arrow = arrow(length = unit(0.25, "cm"), type = "closed"),
+               color = "#2ca02c", # Se usa el Verde de la paleta para el Grupo 3  (Occidente)
+               linewidth = 1) +
+  
+  # D. Las etiquetas de los contaminantes en la punta de las flechas
+  geom_text_repel(data = coords_kennedy,
+            aes(x = Dim.1, y = Dim.2, label = nombres_limpios),
+            vjust = ifelse(coords_kennedy$Dim.2 > 0, -0.5, 1.5), # Evita que el texto pise la flecha
+            hjust = ifelse(coords_kennedy$Dim.1 > 0, -0.2, 1.2),
+            color = "black", fontface = "bold", size = 5) +
+  
+  # E. Fijar la proporción 1:1 para que el círculo no se vuelva un óvalo
+  coord_fixed(ratio = 1, xlim = c(-1.1, 1.1), ylim = c(-1.1, 1.1)) +
+  
+  # F. Textos y Títulos (Puedes automatizar los % de varianza si quieres)
+  labs(title = "Círculo de Correlaciones AFM: Estación Kennedy",
+       subtitle = "Dinámica de contaminación en la periferia occidental (Grupo 3)",
+       x = "Dim 1",
+       y = "Dim 2") +
+  
+  # G. El tema estético y robusto ya estructurado
+  theme_minimal() +
+  theme(plot.title = element_text(face = "bold", size = 18),
+        plot.subtitle = element_text(size = 16, color = "gray30"),
+        axis.title = element_text(face = "bold", size = 16),
+        axis.text = element_text(size = 14))
+
+# 5. Exportar
+ggsave(filename = paste0(ruta_acp_ox, "AFM_OX_Correl_Kennedy.jpeg"), 
+         plot = graf_circulo_kennedy, 
+         width = 9, height = 6, dpi = 150)
+
+# Desplegar
+print(graf_circulo_kennedy)
+```
+
+
+## 9. Agrupamiento de Estaciones de la RMCAB
+
+Del análisis de conglomerados se definen 3 grupos para las estaciones de monitoreo, las cuales relacionan sus perfiles de contaminación con la ubicación geográfica, por lo que son representadas en el mapa de la ciudad.
+
+```{r Mapa v1 de grupos RMCAB, warning=FALSE, message=FALSE}
+# 14. Agrupamiento de estaciones de monitoreo
+# 1. Archivo de Excel con las coordenadas
+df_coordenadas <- read_excel(paste0(wd, "Estaciones RMCAB.xlsx"))
+df_coordenadas <- select(df_coordenadas, Estacion, Lon_Decimal, Lat_Decimal)
+
+# 2. Estructurar los clústeres matemáticos identificados previamente
+df_clusters <- data.frame(
+  Estacion = c("Min.Amb", "C.Bolivar", "Usaquen", "Guaymaral", "S.Cristobal", "Tunal", 
+               "C.Alto.Rend", "Pte.Aranda", "Jazmin", "Colina", "Ferias",              
+               "Mov.Fontib", "Suba", "Kennedy", "Fontibon", "Usme"),                  
+  Cluster = c(rep("Grupo 1: Borde Oriental (Receptor Limpio)", 6),
+              rep("Grupo 2: Zona Interna (Transición)", 5),
+              rep("Grupo 3: Borde Occidental (Acumulación)", 5))
+)
+
+# 3. Fusión de datos (Join)
+# Búsqueda de coincidencia exacta del nombre de la estación en ambas tablas
+df_mapa_real <- inner_join(df_clusters, df_coordenadas, by = "Estacion")
+
+# 4. Configurar la paleta de colores para los clústeres
+paleta_clusters <- colorFactor(
+  palette = c("#1f77b4", "#ff7f0e", "#2ca02c"),
+  domain = df_mapa_real$Cluster
+)
+
+# 5. Desplegar el Mapa Interactivo con tus coordenadas reales
+mapa_zonificacion <- leaflet(df_mapa_real) %>%
+  addProviderTiles(providers$CartoDB.Positron) %>% 
+  addCircleMarkers(
+    lng = ~Lon_Decimal, 
+    lat = ~Lat_Decimal, # <-- Ajusta "Lon" y "Lat" si en el Excel tienen nombre distinto
+    fillOpacity = 0.9,
+    radius = 9,
+    stroke = TRUE,
+    weight = 2,
+    color = "white",
+    fillColor = ~paleta_clusters(Cluster),
+    popup = ~paste("<b>Estación:</b>", Estacion, "<br><b>Macro-zona:</b>", Cluster),
+    # Añadir el nombre de la estación como etiqueta texto
+    label = ~Estacion,
+    # Forzar a que las etiquetas sean permanentes
+    labelOptions = labelOptions(
+      noHide = TRUE,          # TRUE hace que el texto sea permanente
+      direction = "top",      # Ubica el texto justo arriba del punto
+      textOnly = TRUE,        # Elimina el recuadro blanco de fondo de la etiqueta
+      style = list(
+        "color" = "black",        # Texto negro para que contraste con el mapa claro
+        "font-size" = "18px"      # Tamaño legible
+      )
+    )
+  ) %>%
+  addLegend("bottomright", # “topright”, “bottomright”, “bottomleft”, “topleft”
+            pal = paleta_clusters,
+            values = ~Cluster,
+            title = "Zonificación RMCAB",
+            opacity = 1)
+
+# 6. Exportación como imagen fija
+#webshot::install_phantomjs()
+mapshot(mapa_zonificacion, 
+        file = paste0(ruta_afm_ox, "Grupos/Mapa_Zonificacion_Claro.png"),
+        vwidth = 900,   # Controla el ancho de la captura digital
+        vheight = 1100, # Alto extendido, ideal para la topografía de Bogotá
+        # Este argumento remueve los botones de zoom (+/-)
+        remove_controls = c("zoomControl"))
+
+print(mapa_zonificacion)
+```
+
+```{r Mapa v2 de grupos RMCAB, warning=FALSE, message=FALSE}
+# 7. Desplegar el Mapa Interactivo (Versión Fondo Oscuro con Etiquetas Permanentes)
+mapa_zonificacion_osc <- leaflet(df_mapa_real) %>%
+  # Cambiar a un fondo oscuro para alto contraste, con otro proveedor de mapas
+  addProviderTiles(providers$CartoDB.DarkMatter) %>% 
+  addCircleMarkers(
+    lng = ~Lon_Decimal,
+    lat = ~Lat_Decimal,
+    fillOpacity = 0.9,
+    radius = 9,
+    stroke = TRUE,
+    weight = 1.5,
+    color = "white",                        # Borde blanco para resaltar sobre el fondo negro
+    fillColor = ~paleta_clusters(Cluster),  # Relleno con tu función de colores
+    popup = ~paste("<b>Estación:</b>", Estacion, "<br><b>Macro-zona:</b>", Cluster),
+    
+    # Añadir el nombre de la estación como etiqueta texto
+    label = ~Estacion,
+    # Forzar a que las etiquetas sean permanentes y estilizadas para fondo oscuro
+    labelOptions = labelOptions(
+      noHide = TRUE,          # TRUE hace que el texto sea permanente
+      direction = "top",      # Ubica el texto justo arriba del punto
+      textOnly = TRUE,        # Elimina el recuadro blanco de fondo de la etiqueta
+      style = list(
+        "color" = "white",          # Texto blanco para que contraste con el mapa oscuro
+        "font-weight" = "bold",     # Letra en negrita
+        "font-size" = "11px",       # Tamaño legible
+        "text-shadow" = "1px 1px 2px black" # Sombra negra sutil para que se lea en cualquier zona
+      )
+    )
+  ) %>%
+  addLegend("bottomright",
+            pal = paleta_clusters,
+            values = ~Cluster,
+            title = "Zonificación RMCAB",
+            opacity = 0.8)
+
+mapshot(mapa_zonificacion_osc, 
+        file = paste0(ruta_afm_ox, "Grupos/Mapa_Zonificacion_Oscuro.png"),
+        vwidth = 900,   # Controla el ancho de la captura digital
+        vheight = 1100, # Alto extendido, ideal para la topografía de Bogotá
+        # Este argumento remueve los botones de zoom (+/-)
+        remove_controls = c("zoomControl"))
+
+print(mapa_zonificacion_osc)
+```
+
+## 10. IMCA en franjas horarias
+
+Segmentar el análisis en 3 franjas horarias que capturan los momentos de emisión y condiciones atmosféricas relevantes en la ciudad:
+
+1. **Mañana (6 a 9 a.m.):** El pico máximo de emisión por la hora pico vehicular, sumado a las inversiones térmicas nocturnas que aún no se han roto.
+
+2. **Tarde (3 a 6 p.m.):** La hora valle de contaminación, donde la radiación solar calienta la superficie, rompe la capa de inversión y dispersa los contaminantes (además de ser la hora típica de lluvia en Bogotá).
+
+3. **Noche (11 p.m. a 2 a.m.):** El enfriamiento de la sabana, donde la atmósfera vuelve a volverse estable y atrapa los remanentes del tráfico nocturno o la resuspensión de material particulado.
+
+```{r Boxplots para franjas horarias, warning=FALSE, message=FALSE}
+# 1. Crear la categorización por Franjas Horarias
+df_franjas <- df_grafico_ica %>%
+  mutate(
+    date_local = force_tz(date, tzone = "America/Bogota"), # fuerza la zona horaria
+    Hora_Num = hour(date_local), # extrae la hora corregida
+    
+    # Clasificación de los rangos definidos
+    Franja = case_when(
+      Hora_Num >= 6 & Hora_Num <= 9 ~ "1. Mañana (06:00 - 09:00)",
+      Hora_Num >= 15 & Hora_Num <= 18 ~ "2. Tarde (15:00 - 18:00)",
+      Hora_Num >= 23 | Hora_Num <= 2 ~ "3. Noche (23:00 - 02:00)",
+      TRUE ~ NA_character_ # Lo demás queda como NA, pero en tipo carácter, porque las etiquetas añadidas (Mañana, Tarde, Noche) son tipo carácter.
+    )
+  ) %>%
+  # Descartar las horas que no entran en las franjas de estudio
+  filter(!is.na(Franja))
+
+# 2. Construir el Boxplot Comparativo
+graf_franjas_ica <- ggplot(df_franjas, aes(x = Franja, y = ICA, fill = Franja)) +
+  
+  # Diagrama de cajas: alpha controla la transparencia, outlier.color resalta los extremos, width el ancho de la caja
+  geom_boxplot(width=0.4, alpha=0.8, outlier.color="red", outlier.size=1.5, outlier.alpha=0.5) +
+  
+  # Línea de referencia en cero (promedio histórico estandarizado)
+  geom_hline(yintercept = 0, linetype = "dashed", color = "darkgray", linewidth = 1) +
+  
+  # Paleta semántica: Naranja (Crítico mañana), Verde (Limpio tarde), Azul oscuro (Noche)
+  scale_fill_manual(values = c("1. Mañana (06:00 - 09:00)" = "#fd8d3c", 
+                               "2. Tarde (15:00 - 18:00)" = "#2ca02c", 
+                               "3. Noche (23:00 - 02:00)" = "#1f3552")) +
+  
+  labs(title = "Distribución del IMCA por Franjas Horarias",
+       subtitle = "Contraste de las dinámicas de emisión, dispersión y acumulación.",
+       x = "Franja Horaria de Análisis",
+       y = "Puntaje del Índice (IMCA)") +
+  
+  theme_minimal() +
+  # Bloque theme() optimizado para el documento
+  theme(
+    plot.title = element_text(face = "bold", size = 18),
+    plot.subtitle = element_text(size = 16, italic = TRUE, color = "gray30"),
+    legend.position = "none", # Ocultar la leyenda porque el eje X ya lo dice
+    axis.title = element_text(face = "bold", size = 18),
+    axis.text = element_text(size = 16),
+    axis.text.x = element_text(face = "bold"),
+    panel.grid.major.x = element_blank() # Limpiar líneas verticales de fondo
+  )
+
+# 3. Exportar
+ggsave(filename = paste0(ruta_series, "ICA_08_Boxplot_Franjas.jpeg"), 
+       plot = graf_franjas_ica, 
+       width = 10, height = 7, dpi = 150)
+
+# 4. Gráfico
+print(graf_franjas_ica)
+```
+### 10.1. Validación cruzada
+
+Comparación del IMCA global de la RMCAB contra el IMCA extraído de la estación *Kennedy* mediante su ACP individual, sobre las franjas horarias establecidas.
+
+```{r IMCA local Kennedy, warning=FALSE, message=FALSE}
+# 1. ACP ESTACIÓN KENNEDY
+# A. Extraer base imputada de la estación Kennedy
+df_kennedy_raw <- RMCAB.imp.v1[["Kennedy"]]
+  
+# B. Identificar qué variables existen en esta estación
+contam_disp <- intersect(vars_contam, names(df_kennedy_raw))
+meteo_disp <- intersect(vars_meteo, names(df_kennedy_raw))
+  
+# C. Crear la base de datos numérica exclusiva para el ACP local
+# (Se excluye el DateTime, dejando solo contaminantes y meteorología)
+df_pca <- df_kennedy_raw[, c(contam_disp, meteo_disp)]
+df_pca <- na.omit(df_pca) # Limpiar los rezagos, si los hay
+  
+# D. Calcular posiciones para las variables suplementarias (Meteorología)
+n_contam <- length(contam_disp)
+n_meteo <- length(meteo_disp)
+  
+# Si la estación tiene meteorología, se definen sus posiciones numéricas al final de la matriz
+indices_sup <- if (n_meteo > 0) (n_contam + 1):(n_contam + n_meteo) else NULL
+  
+# E. Ejecución del ACP
+res_pca_kennedy <- PCA(df_pca, quanti.sup=indices_sup, graph = FALSE)
+
+# F. Extraer la primera dimensión equivalente al IMCA local
+df_kennedy_local <- data.frame(
+   date = df_kennedy_raw$date,
+   IMCA_Local = res_pca_kennedy$ind$coord[, 1])
+
+# G. Generación del Círculo de Correlaciones y exportación
+graf_pca_kennedy <- fviz_pca_var(res_pca_kennedy, 
+                         col.var = "#1F3552",        # Azul oscuro para Contaminantes
+                         col.quanti.sup = "#D7261E", # Rojo oscuro para Meteorología
+                         repel = TRUE,
+                         title = "ACP Local - Estación: Kennedy") +
+  theme_minimal() +
+  theme(plot.title = element_text(face = "bold", size = 14, hjust = 0.5))
+
+ggsave(filename = paste0(ruta_acp_ox, "ACP_Local_Kennedy.jpeg"), 
+           plot = graf_pca_kennedy, 
+           width = 8, height = 7, dpi = 150)
+
+print(graf_pca_kennedy)
+```
+
+```{r Comparación de IMCA global vs local, warning=FALSE, message=FALSE}
+# 2. FUSIÓN Y FILTRADO HORARIO
+# A. Filtrar el IMCA Global de Kennedy
+df_global_kennedy <- df_grafico_ica %>%
+  filter(Estacion == "Kennedy") %>%
+  select(date, IMCA_Global = ICA)
+
+# B. Unir ambos índices y aplicar la lógica de la zona horaria y las franjas
+df_comparacion <- df_global_kennedy %>%
+  inner_join(df_kennedy_local, by = "date") %>%
+  mutate(
+    date_local = force_tz(date, tzone = "America/Bogota"),
+    Hora_Num = hour(date_local),
+    Franja = case_when(
+      Hora_Num >= 6 & Hora_Num <= 9 ~ "1. Mañana (06:00 - 09:00)",
+      Hora_Num >= 15 & Hora_Num <= 18 ~ "2. Tarde (15:00 - 18:00)",
+      Hora_Num >= 23 | Hora_Num <= 2 ~ "3. Noche (23:00 - 02:00)",
+      TRUE ~ NA_character_
+    )
+  ) %>%
+  filter(!is.na(Franja))
+
+# 3. TRANSFORMACIÓN DE DATOS
+# Transfor las columnas a formato largo para poder ponerlas lado a lado en ggplot
+# pivot_longer() condensa los IMCA en una sola columna numérica "Valor", creando una nueva etiqueta "Tipo_Indice"
+df_plot <- df_comparacion %>%
+  pivot_longer(
+    cols = c(IMCA_Global, IMCA_Local), 
+    names_to = "Tipo_Indice", 
+    values_to = "Valor"
+  ) %>%
+  mutate(
+    # Renombrar para la leyenda
+    Tipo_Indice = ifelse(Tipo_Indice == "IMCA_Global", 
+                         "IMCA Global (AFM Kennedy)", 
+                         "IMCA Local (PCA Kennedy)")
+  )
+
+# 4. CONSTRUCCIÓN DEL BOXPLOT COMPARATIVO (CAJAS AGRUPADAS)
+graf_comparacion_kennedy <- ggplot(df_plot, aes(x = Franja, y = Valor, fill = Tipo_Indice)) +
+  
+  # position_dodge separa las cajas para que no se superpongan
+  geom_boxplot(width = 0.6, alpha = 0.8, outlier.color = "red", 
+               outlier.size = 1.2, outlier.alpha = 0.5, 
+               position = position_dodge(0.75)) +
+  
+  geom_hline(yintercept = 0, linetype = "dashed", color = "darkgray", linewidth = 1) +
+  
+  # Paleta de contraste analítico
+  scale_fill_manual(values = c("IMCA Global (AFM Kennedy)" = "darkblue", 
+                               "IMCA Local (PCA Kennedy)" = "#2ca02c")) +
+  
+  labs(title = "Contraste de IMCA: Global (AFM) vs. Local (PCA)",
+       subtitle = "Evaluación de la dinámica de contaminación estación Kennedy",
+       x = "Franja Horaria de Análisis",
+       y = "Puntaje del Índice (Z-score)",
+       fill = "Escala del Índice:") +
+  
+  theme_minimal() +
+  theme(
+    plot.title = element_text(face = "bold", size = 18),
+    plot.subtitle = element_text(size = 16, italic = TRUE, color = "gray30"),
+    legend.position = "bottom",
+    legend.title = element_text(face = "bold", size = 16),
+    legend.text = element_text(size = 14),
+    axis.title = element_text(face = "bold", size = 18),
+    axis.text = element_text(size = 16),
+    axis.text.x = element_text(face = "bold"),
+    panel.grid.major.x = element_blank()
+  )
+
+# Exportación
+ggsave(filename = paste0(ruta_series, "ICA_09_Boxplot_Compar1.jpeg"), 
+       plot = graf_comparacion_kennedy, 
+       width = 10, height = 7, dpi = 150)
+
+print(graf_comparacion_kennedy)
+```
+
+El hecho de que ambas cajas suban en la mañana y caigan en la tarde demuestra que el Índice Global (AFM) no perdió la señal física del occidente de la ciudad.
+A pesar de que el modelo global metió a las 16 estaciones en la misma "licuadora" matemática, fue lo suficientemente robusto como para rastrear la fotoquímica real y los picos de tráfico de Kennedy. Esto valida el IMCA para toda la ciudad: es un indicador capaz de revelar los momentos de mayor riesgo.
+
+La diferencia en el tamaño de las cajas corresponde a un efecto matemático; en el PCA Local el algoritmo está diseñado para maximizar el 100% de la varianza exclusivamente con los datos de Kennedy. Actúa como una lupa gigante. Si hubo un pico extremo de PM10 en la Avenida Boyacá, el PCA local lo absorbe todo y estira la caja (aumenta el rango intercuartílico).
+
+Mientras que en el AFM Global el algoritmo tiene que buscar un "consenso" entre 16 estaciones. La varianza total se divide entre el aire sucio de Kennedy y el aire limpio de Usaquén o San Cristóbal. Matemáticamente, esto genera un efecto de suavizado (smoothing). El modelo global "amortigua" los extremos hiper-locales para poder representar el promedio sistémico de toda la RMCAB.
+
+### 10.2. Comparación local entre Grupos de la RMCAB
+
+Para validar el comportamiento simétrico de la ciudad se compara el IMCA local entre los Grupos 1, 2 y 3 a través de las estaciones **Usaquén**, **Ferias** y **Kennedy**, respectivamente.
+
+```{r IMCA local Usaquén, warning=FALSE, message=FALSE}
+# 1. ACP ESTACIÓN USAQUÉN
+# A. Extraer base imputada de la estación Kennedy
+df_usaquen_raw <- RMCAB.imp.v1[["Usaquen"]]
+
+# B. Identificar qué variables existen en esta estación
+contam_disp <- intersect(vars_contam, names(df_usaquen_raw))
+meteo_disp <- intersect(vars_meteo, names(df_usaquen_raw))
+
+# C. Crear la base de datos numérica exclusiva para el ACP local
+# (Se excluye el DateTime, dejando solo contaminantes y meteorología)
+df_pca <- df_usaquen_raw[, c(contam_disp, meteo_disp)]
+df_pca <- na.omit(df_pca) # Limpiar los rezagos, si los hay
+
+# D. Calcular posiciones para las variables suplementarias (Meteorología)
+n_contam <- length(contam_disp)
+n_meteo <- length(meteo_disp)
+  
+# Si la estación tiene meteorología, se definen sus posiciones numéricas al final de la matriz
+indices_sup <- if (n_meteo > 0) (n_contam + 1):(n_contam + n_meteo) else NULL
+  
+# E. Ejecución del ACP
+res_pca_usaquen <- PCA(df_pca, quanti.sup=indices_sup, graph = FALSE)
+
+# F. Extraer la primera dimensión equivalente al IMCA local
+df_usaquen_local <- data.frame(
+   date = df_usaquen_raw$date,
+   IMCA_usaquen = res_pca_usaquen$ind$coord[, 1])
+
+# G. Generación del Círculo de Correlaciones
+graf_pca_usaquen <- fviz_pca_var(res_pca_usaquen, 
+                         col.var = "#1F3552",        # Azul oscuro para Contaminantes
+                         col.quanti.sup = "#D7261E", # Rojo oscuro para Meteorología
+                         repel = TRUE,
+                         title = "ACP Local - Estación: Usaquén") +
+  theme_minimal() +
+  theme(plot.title = element_text(face = "bold", size = 14, hjust = 0.5))
+
+ggsave(filename = paste0(ruta_acp_ox, "ACP_Local_Usaquén.jpeg"), 
+           plot = graf_pca_usaquen, 
+           width = 8, height = 7, dpi = 150)
+
+print(graf_pca_usaquen)
+```
+
+```{r IMCA local Ferias, warning=FALSE, message=FALSE}
+# 1. ACP ESTACIÓN FERIAS
+# A. Extraer base imputada de la estación Kennedy
+df_ferias_raw <- RMCAB.imp.v1[["Ferias"]]
+
+# B. Identificar qué variables existen en esta estación
+contam_disp <- intersect(vars_contam, names(df_ferias_raw))
+meteo_disp <- intersect(vars_meteo, names(df_ferias_raw))
+
+# C. Crear la base de datos numérica exclusiva para el ACP local
+# (Se excluye el DateTime, dejando solo contaminantes y meteorología)
+df_pca <- df_ferias_raw[, c(contam_disp, meteo_disp)]
+df_pca <- na.omit(df_pca) # Limpiar los rezagos, si los hay
+
+# D. Calcular posiciones para las variables suplementarias (Meteorología)
+n_contam <- length(contam_disp)
+n_meteo <- length(meteo_disp)
+  
+# Si la estación tiene meteorología, se definen sus posiciones numéricas al final de la matriz
+indices_sup <- if (n_meteo > 0) (n_contam + 1):(n_contam + n_meteo) else NULL
+  
+# E. Ejecución del ACP
+res_pca_ferias <- PCA(df_pca, quanti.sup=indices_sup, graph = FALSE)
+
+# F. Extraer la primera dimensión equivalente al IMCA local
+df_ferias_local <- data.frame(
+   date = df_ferias_raw$date,
+   IMCA_ferias = res_pca_ferias$ind$coord[, 1])
+
+# G. Generación del Círculo de Correlaciones
+graf_pca_ferias <- fviz_pca_var(res_pca_ferias, 
+                         col.var = "#1F3552",        # Azul oscuro para Contaminantes
+                         col.quanti.sup = "#D7261E", # Rojo oscuro para Meteorología
+                         repel = TRUE,
+                         title = "ACP Local - Estación: Ferias") +
+  theme_minimal() +
+  theme(plot.title = element_text(face = "bold", size = 14, hjust = 0.5))
+
+ggsave(filename = paste0(ruta_acp_ox, "ACP_Local_Ferias.jpeg"), 
+           plot = graf_pca_ferias, 
+           width = 8, height = 7, dpi = 150)
+
+print(graf_pca_ferias)
+```
+
+```{r Comparación de IMCA local Grupo 1 vs Grupo 3, warning=FALSE, message=FALSE}
+# 2. FUSIÓN Y FILTRADO HORARIO
+# Renombrar columna de IMCA local de Kennedy
+df_kennedy_local <- rename(df_kennedy_local, IMCA_kennedy=IMCA_Local)
+
+# Unir ambos índices locales y aplicar la lógica de la zona horaria y las franjas
+df_comparacion <- df_usaquen_local %>%
+  inner_join(df_kennedy_local, by="date") %>%
+  inner_join(df_ferias_local, by="date") %>%
+  mutate(
+    date_local = force_tz(date, tzone = "America/Bogota"),
+    Hora_Num = hour(date_local),
+    Franja = case_when(
+      Hora_Num >= 6 & Hora_Num <= 9 ~ "1. Mañana (06:00 - 09:00)",
+      Hora_Num >= 15 & Hora_Num <= 18 ~ "2. Tarde (15:00 - 18:00)",
+      Hora_Num >= 23 | Hora_Num <= 2 ~ "3. Noche (23:00 - 02:00)",
+      TRUE ~ NA_character_
+    )
+  ) %>%
+  filter(!is.na(Franja))
+
+# 3. TRANSFORMACIÓN DE DATOS
+# Transfor las columnas a formato largo para poder ponerlas lado a lado en ggplot
+# pivot_longer() condensa los IMCA en una sola columna numérica "Valor", creando una nueva etiqueta "Tipo_Indice"
+df_plot <- df_comparacion %>%
+  pivot_longer(
+    cols = c(IMCA_usaquen, IMCA_ferias, IMCA_kennedy), 
+    names_to = "Tipo_Indice", 
+    values_to = "Valor"
+  ) %>%
+  mutate(
+  # case_when es la forma más limpia y robusta de renombrar múltiples categorías en R
+    Tipo_Indice = case_when(
+      Tipo_Indice == "IMCA_usaquen" ~ "IMCA Usaquén (Grupo 1)",
+      Tipo_Indice == "IMCA_ferias"  ~ "IMCA Ferias (Grupo 2)",
+      Tipo_Indice == "IMCA_kennedy" ~ "IMCA Kennedy (Grupo 3)"
+    )
+  )
+
+# 4. CONSTRUCCIÓN DEL BOXPLOT COMPARATIVO (CAJAS AGRUPADAS)
+graf_compar_G1G2G3 <- ggplot(df_plot, aes(x=Franja, y=Valor, fill=Tipo_Indice)) +
+  
+  # position_dodge separa las cajas para que no se superpongan
+  geom_boxplot(width = 0.7, alpha = 0.8, outlier.color = "red", 
+               outlier.size = 1.2, outlier.alpha = 0.5, 
+               position = position_dodge(0.8)) +
+  
+  geom_hline(yintercept = 0, linetype = "dashed", color = "darkgray", linewidth = 1) +
+  
+  # Paleta de contraste analítico
+  scale_fill_manual(values = c("IMCA Usaquén (Grupo 1)" = "#1f77b4", 
+                               "IMCA Ferias (Grupo 2)"  = "#ff7f0e", 
+                               "IMCA Kennedy (Grupo 3)" = "#2ca02c")) +
+  
+  labs(title = "Contraste de IMCA local: Grupos 1, 2 y 3",
+       subtitle = "Evaluación de la dinámica de contaminación inter-clúster",
+       x = "Franja Horaria de Análisis",
+       y = "Puntaje del Índice (Z-score)",
+       fill = "Estación representativa") +
+  
+  theme_minimal() +
+  theme(
+    plot.title = element_text(face = "bold", size = 18),
+    plot.subtitle = element_text(size = 16, italic = TRUE, color = "gray30"),
+    legend.position = "bottom",
+    legend.title = element_text(face = "bold", size = 16),
+    legend.text = element_text(size = 14),
+    axis.title = element_text(face = "bold", size = 18),
+    axis.text = element_text(size = 16),
+    axis.text.x = element_text(face = "bold"),
+    panel.grid.major.x = element_blank()
+  )
+
+# Exportación
+ggsave(filename = paste0(ruta_series, "ICA_10_Boxplot_Compar2.jpeg"), 
+       plot = graf_compar_G1G2G3, 
+       width = 11, height = 7, dpi = 150)
+
+print(graf_compar_G1G2G3)
+```
+
+## 11. Mapa de Calor
+
+Para visualizar patrones cíclicos (a qué hora se contamina la ciudad) y episodios agudos (qué días específicos hubo contingencias) se realiza un Heatmap en el periodo de Febrero a Mayo del 2024, debido a que climatológicamente febrero y marzo suelen ser meses críticos de transición (con fuertes inversiones térmicas matutinas e incendios forestales residuales del fenómeno de El Niño), mientras que abril y mayo marcan la entrada fuerte de la primera temporada de lluvias, lo que debería "limpiar" el mapa (lavado atmosférico o scavenging).
+
+```{r Heatmap, warning=FALSE, message=FALSE}
+### 15. Mapa de Calor de Episodios Críticos de Contaminación
+# 1. Extraer Día y Hora forzando la Zona Horaria de Bogotá
+df_calor <- df_grafico_ica %>%
+  # Se indica a R explícitamente que estos datos son de Colombia
+  mutate(
+    date_local = force_tz(date, tzone = "America/Bogota"),
+    Fecha_Dia = as.Date(date_local, tz = "America/Bogota"),
+    Hora = hour(date_local)
+  ) %>%
+  # Filtrar el periodo de interés usando las fechas ya corregidas
+  filter(date_local >= as.POSIXct("2024-02-01 00:00:00", tz = "America/Bogota") & 
+         date_local <= as.POSIXct("2024-05-31 23:59:59", tz = "America/Bogota"))
+
+# 2. Agregación: Promedio del Índice en toda la red por Día y Hora
+# (Nota: Si se requiere hacerlo solo para alguna estación, Fontibón, añadir filter(Estacion == "Fontibon") 
+# antes del group_by)
+df_heatmap <- df_calor %>%
+  group_by(Fecha_Dia, Hora) %>%
+  summarise(ICA_Promedio = mean(ICA, na.rm = TRUE), .groups = "drop")
+
+# 3. Construir el Mapa de Calor
+graf_heatmap <- ggplot(df_heatmap, aes(x = Fecha_Dia, y = Hora, fill = ICA_Promedio)) +
+  # geom_tile crea la cuadrícula. El color blanco sutil separa los "pixeles"
+  geom_tile(color = "white", linewidth = 0.05) + 
+  
+  # Escala de colores semántica (Z-scores)
+  # Tonos fríos (verde/azul) para aire limpio (< 0)
+  # Tonos cálidos (naranja/rojo/púrpura) para contaminación (> 1.5)
+  scale_fill_gradientn(
+    colors = c("#2ca02c", "#a1d99b", "#fee08b", "#fd8d3c", "#e31a1c", "#800080"), 
+    values = scales::rescale(c(-2, -0.5, 0, 1, 2, 3.5)), # Ajuste de la rampa al Z-score
+    name = "IMCA\n(Promedio)"
+  ) +
+  
+  # Invertir el eje Y para que la hora 00:00 (madrugada) quede arriba y las 23:00 abajo
+  scale_y_continuous(breaks = seq(0, 23, by = 2), trans = "reverse") + 
+  
+  # Configuración detallada del eje de fechas
+  scale_x_date(date_breaks = "1 week", 
+               date_labels = "%d %b", 
+               expand = c(0.01, 0)) +
+  
+  labs(title = "Mapa de Calor: Dinámica Horaria de la Calidad del Aire en Bogotá",
+       subtitle = "Periodo de Transición Climática: 01 Febrero - 31 Mayo 2024 (Promedio Red RMCAB)",
+       x = "Fecha",
+       y = "Hora") +
+  
+  theme_minimal() +
+  theme(
+    plot.title = element_text(face = "bold", size = 18),
+    plot.subtitle = element_text(size = 16, italic = TRUE, color = "darkgray"),
+    axis.text.x = element_text(angle = 45, hjust = 1, face = "bold", size = 16),
+    axis.text.y = element_text(face = "bold", size = 16),
+    axis.title = element_text(face = "bold", size = 18),
+    legend.position = "right",
+    legend.title = element_text(face = "bold", size = 12),
+    legend.key.height = unit(1.5, "cm"), # Alargar la barra de la leyenda
+    panel.grid = element_blank() # Fundamental: Quitar la cuadrícula de fondo
+  )
+
+# 4. Desplegar el gráfico
+print(graf_heatmap)
+
+# 5. Exportar en alta resolución
+ggsave(filename = paste0(ruta_series, "ICA_07_Heatmap_Semestre_2024.jpeg"), 
+       plot = graf_heatmap, 
+       width = 14, height = 7, dpi = 300)
+```
+
+
+

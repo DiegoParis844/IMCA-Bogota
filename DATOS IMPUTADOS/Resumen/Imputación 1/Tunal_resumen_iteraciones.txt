@@ -1,0 +1,18 @@
+================================================================================
+RESUMEN DE ITERACIONES
+================================================================================
+Estación: Tunal
+Total de iteraciones realizadas: 5
+NaNs iniciales: 6135
+NaNs finales: 9
+Reducción total: 6126 NaNs
+Porcentaje de reducción: 99.85%
+
+Historial de NaNs por iteración:
+  Iteración 0: 6135 NaNs
+  Iteración 1: 336 NaNs
+  Iteración 2: 150 NaNs
+  Iteración 3: 47 NaNs
+  Iteración 4: 9 NaNs
+  Iteración 5: 9 NaNs
+================================================================================

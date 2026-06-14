@@ -1,0 +1,15 @@
+================================================================================
+RESUMEN DE ITERACIONES
+================================================================================
+Estación: Usme
+Total de iteraciones realizadas: 2
+NaNs iniciales: 315
+NaNs finales: 6
+Reducción total: 309 NaNs
+Porcentaje de reducción: 98.10%
+
+Historial de NaNs por iteración:
+  Iteración 0: 315 NaNs
+  Iteración 1: 6 NaNs
+  Iteración 2: 6 NaNs
+================================================================================

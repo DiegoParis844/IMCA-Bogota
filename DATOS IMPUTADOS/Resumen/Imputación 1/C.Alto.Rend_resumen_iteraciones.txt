@@ -1,0 +1,20 @@
+================================================================================
+RESUMEN DE ITERACIONES
+================================================================================
+Estación: C.Alto.Rend
+Total de iteraciones realizadas: 7
+NaNs iniciales: 6680
+NaNs finales: 8
+Reducción total: 6672 NaNs
+Porcentaje de reducción: 99.88%
+
+Historial de NaNs por iteración:
+  Iteración 0: 6680 NaNs
+  Iteración 1: 1017 NaNs
+  Iteración 2: 357 NaNs
+  Iteración 3: 162 NaNs
+  Iteración 4: 85 NaNs
+  Iteración 5: 46 NaNs
+  Iteración 6: 8 NaNs
+  Iteración 7: 8 NaNs
+================================================================================

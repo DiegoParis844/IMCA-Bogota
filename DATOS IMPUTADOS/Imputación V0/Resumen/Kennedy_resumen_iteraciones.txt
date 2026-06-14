@@ -1,0 +1,16 @@
+================================================================================
+RESUMEN DE ITERACIONES
+================================================================================
+Estación: Kennedy
+Total de iteraciones realizadas: 3
+NaNs iniciales: 286
+NaNs finales: 32
+Reducción total: 254 NaNs
+Porcentaje de reducción: 88.81%
+
+Historial de NaNs por iteración:
+  Iteración 0: 286 NaNs
+  Iteración 1: 33 NaNs
+  Iteración 2: 32 NaNs
+  Iteración 3: 32 NaNs
+================================================================================

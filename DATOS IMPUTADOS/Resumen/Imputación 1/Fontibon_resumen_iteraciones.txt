@@ -1,0 +1,19 @@
+================================================================================
+RESUMEN DE ITERACIONES
+================================================================================
+Estación: Fontibon
+Total de iteraciones realizadas: 6
+NaNs iniciales: 4164
+NaNs finales: 11
+Reducción total: 4153 NaNs
+Porcentaje de reducción: 99.74%
+
+Historial de NaNs por iteración:
+  Iteración 0: 4164 NaNs
+  Iteración 1: 321 NaNs
+  Iteración 2: 130 NaNs
+  Iteración 3: 63 NaNs
+  Iteración 4: 30 NaNs
+  Iteración 5: 11 NaNs
+  Iteración 6: 11 NaNs
+================================================================================

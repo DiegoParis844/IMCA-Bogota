@@ -1,0 +1,15 @@
+================================================================================
+RESUMEN DE ITERACIONES
+================================================================================
+Estación: Mov.Fontib
+Total de iteraciones realizadas: 2
+NaNs iniciales: 415
+NaNs finales: 40
+Reducción total: 375 NaNs
+Porcentaje de reducción: 90.36%
+
+Historial de NaNs por iteración:
+  Iteración 0: 415 NaNs
+  Iteración 1: 40 NaNs
+  Iteración 2: 40 NaNs
+================================================================================

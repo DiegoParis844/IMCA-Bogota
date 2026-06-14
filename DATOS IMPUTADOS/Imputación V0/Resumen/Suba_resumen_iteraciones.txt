@@ -1,0 +1,14 @@
+================================================================================
+RESUMEN DE ITERACIONES
+================================================================================
+Estación: Suba
+Total de iteraciones realizadas: 1
+NaNs iniciales: 205
+NaNs finales: 0
+Reducción total: 205 NaNs
+Porcentaje de reducción: 100.00%
+
+Historial de NaNs por iteración:
+  Iteración 0: 205 NaNs
+  Iteración 1: 0 NaNs
+================================================================================

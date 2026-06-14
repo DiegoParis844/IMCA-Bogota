@@ -1,0 +1,15 @@
+================================================================================
+RESUMEN DE ITERACIONES
+================================================================================
+Estación: Min.Amb
+Total de iteraciones realizadas: 2
+NaNs iniciales: 137
+NaNs finales: 0
+Reducción total: 137 NaNs
+Porcentaje de reducción: 100.00%
+
+Historial de NaNs por iteración:
+  Iteración 0: 137 NaNs
+  Iteración 1: 2 NaNs
+  Iteración 2: 0 NaNs
+================================================================================

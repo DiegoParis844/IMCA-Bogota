@@ -1,0 +1,16 @@
+================================================================================
+RESUMEN DE ITERACIONES
+================================================================================
+Estación: Jazmin
+Total de iteraciones realizadas: 3
+NaNs iniciales: 5182
+NaNs finales: 14
+Reducción total: 5168 NaNs
+Porcentaje de reducción: 99.73%
+
+Historial de NaNs por iteración:
+  Iteración 0: 5182 NaNs
+  Iteración 1: 145 NaNs
+  Iteración 2: 14 NaNs
+  Iteración 3: 14 NaNs
+================================================================================
